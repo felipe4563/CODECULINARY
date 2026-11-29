@@ -8,9 +8,10 @@ function _entero(valor, porDefecto) {
   return Number.isFinite(n) ? n : porDefecto;
 }
 
-async function _configCumple() {
+async function _configCumple(transaction) {
   const rows = await Configuracion.findAll({
-    where: { clave: ['cumple_activo', 'cumple_dias_anticipacion', 'cumple_tipo', 'cumple_valor', 'cumple_vigencia_dias'] },
+    where: { clave: ['cumple_activo', 'cumple_dias_anticipacion', 'cumple_tipo', 'cumple_valor', 'cumple_vigencia_dias', 'cumple_regalo_activo', 'fidelidad_activa'] },
+    transaction,
   });
   const cfg = rows.reduce((o, r) => { o[r.clave] = r.valor; return o; }, {});
   return {
@@ -19,6 +20,8 @@ async function _configCumple() {
     tipo: cfg.cumple_tipo === 'fijo' ? 'fijo' : 'porcentaje',
     valor: Number.isFinite(parseFloat(cfg.cumple_valor)) ? parseFloat(cfg.cumple_valor) : 10,
     vigenciaDias: _entero(cfg.cumple_vigencia_dias, 10),
+    regaloActivo: cfg.cumple_regalo_activo === 'true',
+    fidelidadActiva: cfg.fidelidad_activa === 'true',
   };
 }
 
@@ -76,4 +79,4 @@ async function generarCuponesCumpleanos() {
   return { generados };
 }
 
-module.exports = { generarCuponesCumpleanos };
+module.exports = { generarCuponesCumpleanos, _configCumple, _hoyBolivia };
