@@ -12,7 +12,10 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       VitePWA({
-        registerType: 'autoUpdate',
+        // 'prompt': la versión nueva espera a que el usuario toque "Actualizar"
+        // (components/pwa/BotonActualizar.jsx) en vez de recargar sola en
+        // medio de una venta.
+        registerType: 'prompt',
         // Enable in dev so the SW is exercised without a production build
         devOptions: { enabled: true, type: 'module' },
         includeAssets: ['favicon.svg', 'favicon.png', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png'],
