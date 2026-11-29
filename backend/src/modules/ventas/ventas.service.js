@@ -12,7 +12,7 @@ const { estaActivoHoy } = require('../../utils/disponibilidad');
 const { resolver: _resolverCupon } = require('../cupones/cupones.service');
 const mesasService = require('../mesas/mesas.service');
 const { regaloDisponible } = require('../cumpleRegalos/cumpleRegalos.service');
-const { previsualizarAjuste, resolverRegaloAlCobrar } = require('../cumpleRegalos/cobro');
+const { previsualizarAjuste, resolverRegaloAlCobrar, revertirRegalo, NOTA_AJUSTE } = require('../cumpleRegalos/cobro');
 
 // Rango del día calendario en hora de Bolivia (-04:00), sin depender de la
 // zona horaria del proceso de Node/VPS. Por defecto usa el momento actual;
@@ -684,51 +684,96 @@ async function _emitirImpresion(pedido, metodo_pago, cambio, sucursal_id, numero
  * total ya calculado) y deja el pedido en 'pendiente_pago' hasta que se
  * confirme (ver consultarEstadoPagoQr / procesarWebhookPagoQr).
  */
-async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjear = 0, cupon_codigo, items } = {}) {
+async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjear = 0, cupon_codigo, items, usuario_id } = {}) {
   const cfgFidelidad = await _configFidelidad();
 
-  // El monto que se le cobra al cliente por CodePay queda fijo desde que se
-  // genera el QR, así que el canje de puntos (si el negocio lo permite para
-  // QR) se reserva ANTES de pedir el QR: se descuentan del cliente de una
-  // y se guardan en el pedido. Si algo falla más abajo, se revierten. Si el
-  // pago termina fallando/expirando, _revertirPagoQr los devuelve.
-  let puntosCanjeados = 0;
-  let descuentoPuntos = 0;
-  if (cfgFidelidad.canjeQr && pedido.cliente_id && puntos_canjear) {
-    await sequelize.transaction(async (t) => {
-      const { puntos, descuento: desc, cliente } = await _resolverCanje(pedido.cliente_id, puntos_canjear, cfgFidelidad, t, 'qr');
-      if (cliente && puntos > 0) {
-        await cliente.update({ puntos: cliente.puntos - puntos }, { transaction: t });
-        await pedido.update({ puntos_canjeados: puntos }, { transaction: t });
-      }
-      puntosCanjeados = puntos;
-      descuentoPuntos = desc;
-    });
-  }
+  // Todo lo que se reserva antes de pedir el QR (regalo, puntos, cupón) se
+  // anota acá; si algo falla antes de que el QR quede registrado, se deshace
+  // en orden inverso con las mismas funciones que usa _revertirPagoQr.
+  const reservas = { regalo: false, puntos: 0, cupon: null };
+  const deshacerReservas = async () => {
+    if (reservas.cupon) await _devolverCuponReservado(pedido, reservas.cupon.id);
+    if (reservas.puntos > 0) await _devolverPuntosCanjeados(pedido, reservas.puntos);
+    if (reservas.regalo) await _devolverRegaloReservado(pedido);
+  };
 
-  // Mismo motivo que los puntos: el cupón se resuelve y se marca como usado
-  // (incrementa usos_actuales) ACÁ, antes de pedir el QR — si no, dos QR
-  // generados en simultáneo para el mismo cupón de un solo uso podrían
-  // pasar la validación los dos. Si algo fallara después (el QR o el cobro
-  // en sí), se revierte con _devolverCuponReservado / _revertirPagoQr.
-  let cuponReservado = null;
-  let descuentoCupon = 0;
-  if (cupon_codigo) {
-    try {
+  try {
+    // Regalo de cumpleaños (spec §5.6): igual que en _finalizarVenta, pero
+    // reservado ANTES de generar el QR, porque el monto queda fijo desde ese
+    // momento. No depende de fidelidad_canje_qr. El nivel se calcula con los
+    // puntos actuales menos el canje en Bs que se va a reservar abajo; lo que
+    // el nivel ya no cubre pasa a cobrarse (sube pedido.total). Orden de
+    // locks: pedido → cliente.
+    if (await DetallePedido.count({ where: { pedido_id: pedido.id, es_regalo: 1 } })) {
+      let lineasCambiadas = false;
+      await sequelize.transaction(async (t) => {
+        const bloqueado = await Pedido.findByPk(pedido.id, { transaction: t, lock: t.LOCK.UPDATE });
+        if (!bloqueado || !['pendiente', 'listo'].includes(bloqueado.estado)) {
+          throw Object.assign(new Error('El pedido no puede cobrarse'), { status: 409 });
+        }
+        // Otro intento de QR ya reservó el regalo de este pedido y todavía no
+        // generó el QR (o no se revirtió): no se reserva dos veces.
+        const enCurso = bloqueado.puntos_regalo > 0
+          || await DetallePedido.count({ where: { pedido_id: pedido.id, es_regalo: 0, nota: { [Op.like]: `%${NOTA_AJUSTE}%` } }, transaction: t });
+        if (enCurso) throw Object.assign(new Error('El pedido ya tiene un cobro QR en curso'), { status: 409 });
+
+        const { puntos: puntosCanje } = await _resolverCanje(bloqueado.cliente_id, puntos_canjear, cfgFidelidad, t, 'qr');
+        const regalo = await resolverRegaloAlCobrar({
+          pedido: bloqueado, puntos_canjear: puntosCanje, usuario_id: usuario_id || bloqueado.usuario_id, transaction: t,
+        });
+        if (regalo.puntosRegalo > 0) {
+          const cliente = await Cliente.findByPk(bloqueado.cliente_id, { transaction: t, lock: t.LOCK.UPDATE });
+          if (!cliente || regalo.puntosRegalo + puntosCanje > Number(cliente.puntos)) {
+            throw Object.assign(new Error('El cliente no tiene suficientes puntos'), { status: 400 });
+          }
+          await cliente.update({ puntos: cliente.puntos - regalo.puntosRegalo }, { transaction: t });
+          await bloqueado.update({ puntos_regalo: regalo.puntosRegalo }, { transaction: t });
+        }
+        lineasCambiadas = regalo.lineasCobradas.length > 0;
+      });
+      reservas.regalo = true;
+      // El total (y las líneas) pueden haber cambiado con el ajuste: el
+      // cupón y el monto del QR se calculan sobre lo que quedó en la BD.
+      await pedido.reload();
+      if (lineasCambiadas) {
+        items = (await _detallesActuales(pedido.id)).map((d) => ({ producto_id: d.producto_id, cantidad: d.cantidad, precio: d.precio }));
+      }
+    }
+
+    // El monto que se le cobra al cliente por CodePay queda fijo desde que se
+    // genera el QR, así que el canje de puntos (si el negocio lo permite para
+    // QR) se reserva ANTES de pedir el QR: se descuentan del cliente de una
+    // y se guardan en el pedido. Si el pago termina fallando/expirando,
+    // _revertirPagoQr los devuelve.
+    let descuentoPuntos = 0;
+    if (cfgFidelidad.canjeQr && pedido.cliente_id && puntos_canjear) {
+      await sequelize.transaction(async (t) => {
+        const { puntos, descuento: desc, cliente } = await _resolverCanje(pedido.cliente_id, puntos_canjear, cfgFidelidad, t, 'qr');
+        if (cliente && puntos > 0) {
+          await cliente.update({ puntos: cliente.puntos - puntos }, { transaction: t });
+          await pedido.update({ puntos_canjeados: puntos }, { transaction: t });
+        }
+        reservas.puntos = puntos;
+        descuentoPuntos = desc;
+      });
+    }
+
+    // Mismo motivo que los puntos: el cupón se resuelve y se marca como usado
+    // (incrementa usos_actuales) ACÁ, antes de pedir el QR — si no, dos QR
+    // generados en simultáneo para el mismo cupón de un solo uso podrían
+    // pasar la validación los dos. `items` refleja las líneas ya ajustadas
+    // por el regalo (un cupón por producto ve las que pasaron a cobrarse).
+    let descuentoCupon = 0;
+    if (cupon_codigo) {
       await sequelize.transaction(async (t) => {
         const { cupon, descuento: desc } = await _resolverCupon(cupon_codigo, parseFloat(pedido.total) - parseFloat(descuento), pedido.cliente_id, t, items);
         await cupon.update({ usos_actuales: cupon.usos_actuales + 1, usado_en: new Date() }, { transaction: t });
         await pedido.update({ cupon_id: cupon.id, descuento_cupon: desc }, { transaction: t });
-        cuponReservado = cupon;
+        reservas.cupon = cupon;
         descuentoCupon = desc;
       });
-    } catch (err) {
-      if (puntosCanjeados > 0) await _devolverPuntosCanjeados(pedido, puntosCanjeados);
-      throw err;
     }
-  }
 
-  try {
     const estadoPrevio = pedido.estado;
     const monto_neto = Math.max(0, parseFloat(pedido.total) - parseFloat(descuento) - descuentoPuntos - descuentoCupon + parseFloat(propina));
     const intentosPrevios = await PagoQr.count({ where: { pedido_id: pedido.id } });
@@ -758,10 +803,18 @@ async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjea
       monto_neto, comision: respuesta.commission_amount, monto_total: respuesta.amount,
     };
   } catch (err) {
-    if (puntosCanjeados > 0) await _devolverPuntosCanjeados(pedido, puntosCanjeados);
-    if (cuponReservado) await _devolverCuponReservado(pedido, cuponReservado.id);
+    await deshacerReservas();
     throw err;
   }
+}
+
+// Devuelve el regalo reservado por iniciarPagoQr cuando el QR no llegó a
+// generarse — misma lógica (revertirRegalo) que usa _revertirPagoQr.
+async function _devolverRegaloReservado(pedido) {
+  await sequelize.transaction(async (t) => {
+    const bloqueado = await Pedido.findByPk(pedido.id, { transaction: t, lock: t.LOCK.UPDATE });
+    if (bloqueado) await revertirRegalo({ pedido: bloqueado, transaction: t });
+  });
 }
 
 // Devuelve al cliente los puntos reservados para un intento de pago QR que
@@ -801,6 +854,9 @@ async function _revertirPagoQr(pagoQrInicial, nuevoEstado) {
       const cupon = await Cupon.findByPk(pedido.cupon_id, { transaction: t, lock: t.LOCK.UPDATE });
       if (cupon) await cupon.update({ usos_actuales: Math.max(0, cupon.usos_actuales - 1) }, { transaction: t });
     }
+    // Regalo de cumpleaños reservado al generar el QR: vuelven los puntos, se
+    // libera el canje del año y las líneas ajustadas vuelven a ser regalo.
+    if (pedido) await revertirRegalo({ pedido, transaction: t });
     // Un pedido de autoservicio NO puede volver a su estado_previo: ese
     // estado es 'pendiente', que es una cola de cocina real (ver
     // listarCocina). Un pago abandonado/vencido se convertiría en un ticket
@@ -1087,7 +1143,7 @@ async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente,
 
   if (qrCodepay) {
     const pedidoPendiente = await Pedido.findByPk(pedidoId);
-    const pago_qr = await iniciarPagoQr(pedidoPendiente, { descuento, propina, puntos_canjear, cupon_codigo, items: itemsCupon });
+    const pago_qr = await iniciarPagoQr(pedidoPendiente, { descuento, propina, puntos_canjear, cupon_codigo, items: itemsCupon, usuario_id });
     emitir('restaurante:actualizar', { tipo: 'pedido_nuevo' }, sucursal_id);
     return { pedido: await obtener(pedidoId), pago_qr };
   }
@@ -1334,7 +1390,7 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
   if (qrCodepay) {
     // El cupón (igual que los puntos) se reserva dentro de iniciarPagoQr,
     // porque el monto cobrado por QR queda fijo desde que se genera.
-    const pago_qr = await iniciarPagoQr(pedido, { descuento, propina, puntos_canjear, cupon_codigo, items: itemsCupon });
+    const pago_qr = await iniciarPagoQr(pedido, { descuento, propina, puntos_canjear, cupon_codigo, items: itemsCupon, usuario_id });
     return { pedido: await obtener(pedido_id), pago_qr };
   }
 

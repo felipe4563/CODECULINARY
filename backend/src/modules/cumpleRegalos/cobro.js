@@ -168,4 +168,54 @@ async function resolverRegaloAlCobrar({ pedido, puntos_canjear = 0, usuario_id, 
   };
 }
 
-module.exports = { previsualizarAjuste, resolverRegaloAlCobrar, NOTA_AJUSTE };
+function _sinNotaAjuste(nota) {
+  const limpia = String(nota || '').replace(NOTA_AJUSTE, '').trim();
+  return limpia || null;
+}
+
+// Deshace lo que resolverRegaloAlCobrar dejó reservado para un pago QR que no
+// se concretó (cancelado, vencido, fallido o que ni llegó a generarse):
+// devuelve pedido.puntos_regalo al cliente, borra el canje del año de este
+// pedido y vuelve a regalo las líneas marcadas con NOTA_AJUSTE. Una línea
+// marcada cuyo producto conserva su línea de regalo (ajuste parcial) se suma
+// a esa línea y se borra; si no la tiene (se había cobrado entera), vuelve a
+// ser regalo a precio 0. El total baja exactamente lo que el ajuste subió.
+// Corre dentro de la transacción de quien llama, con el pedido ya bloqueado
+// (orden: pedido → cliente).
+async function revertirRegalo({ pedido, transaction }) {
+  const lineas = await DetallePedido.findAll({ where: { pedido_id: pedido.id }, order: [['id', 'ASC']], transaction });
+  const regaloPorProducto = new Map();
+  for (const l of lineas) {
+    if (l.es_regalo && !String(l.nota || '').includes(NOTA_AJUSTE)) regaloPorProducto.set(Number(l.producto_id), l);
+  }
+
+  let quitado = 0;
+  for (const l of lineas) {
+    if (l.es_regalo || !String(l.nota || '').includes(NOTA_AJUSTE)) continue;
+    quitado += Number(l.cantidad) * parseFloat(l.precio);
+    const regalo = regaloPorProducto.get(Number(l.producto_id));
+    if (regalo) {
+      await regalo.update({ cantidad: Number(regalo.cantidad) + Number(l.cantidad) }, { transaction });
+      await l.destroy({ transaction });
+    } else {
+      await l.update({ es_regalo: 1, precio: 0, nota: _sinNotaAjuste(l.nota) }, { transaction });
+    }
+  }
+
+  const puntosRegalo = Number(pedido.puntos_regalo) || 0;
+  if (puntosRegalo > 0 && pedido.cliente_id) {
+    const cliente = await Cliente.findByPk(pedido.cliente_id, { transaction, lock: transaction.LOCK.UPDATE });
+    if (cliente) await cliente.update({ puntos: cliente.puntos + puntosRegalo }, { transaction });
+  }
+  // Se busca sin lock y se borra por id: un DELETE por pedido_id sobre una
+  // fila inexistente tomaría un gap lock que traba los canjes de otros
+  // pedidos (mismo motivo que en _nivelVigente).
+  const canje = await CumpleRegaloCanjeado.findOne({ where: { pedido_id: pedido.id }, attributes: ['id'], transaction });
+  if (canje) await CumpleRegaloCanjeado.destroy({ where: { id: canje.id }, transaction });
+
+  const cambios = { puntos_regalo: 0 };
+  if (quitado > 0) cambios.total = _redondear(parseFloat(pedido.total) - quitado);
+  await pedido.update(cambios, { transaction });
+}
+
+module.exports = { previsualizarAjuste, resolverRegaloAlCobrar, revertirRegalo, NOTA_AJUSTE };
