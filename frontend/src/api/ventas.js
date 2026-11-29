@@ -43,8 +43,10 @@ export const crearVentaCompleta = (datos) =>
 export const asignarCliente = (pedido_id, cliente_id) =>
   api.patch(`/ventas/${pedido_id}/cliente`, { cliente_id }).then((r) => r.data.datos);
 
-export const aplicarRegaloCumple = (pedido_id) =>
-  api.post(`/ventas/${pedido_id}/regalo-cumple`).then((r) => r.data.datos);
+// `opcion_producto_id`: la opción elegida cuando el nivel tiene un grupo de
+// opciones (si no, se omite).
+export const aplicarRegaloCumple = (pedido_id, opcion_producto_id) =>
+  api.post(`/ventas/${pedido_id}/regalo-cumple`, opcion_producto_id ? { opcion_producto_id } : {}).then((r) => r.data.datos);
 
 export const quitarRegaloCumple = (pedido_id) =>
   api.delete(`/ventas/${pedido_id}/regalo-cumple`).then((r) => r.data.datos);

@@ -21,6 +21,9 @@ export default function ClientePedido({ pedidoId, pedido, puedeAsignar, puedeReg
 
   const conRegalo = tieneLineasRegalo(pedido.detalles);
   const { regalo } = useRegaloDisponible(pedido.cliente_id, 0, { enabled: puedeRegalo });
+  // Opción del grupo que quedó en el pedido (para mostrarla junto a los fijos).
+  const idsOpciones = new Set((regalo?.nivel?.opciones || []).map((o) => Number(o.producto_id)));
+  const opcionEnPedido = (pedido.detalles || []).find((d) => Number(d.es_regalo) === 1 && idsOpciones.has(Number(d.producto_id)));
 
   const refrescar = () => {
     qc.invalidateQueries({ queryKey: ['venta', pedidoId] });
@@ -34,7 +37,7 @@ export default function ClientePedido({ pedidoId, pedido, puedeAsignar, puedeReg
     onError: alError,
   });
   const aplicar = useMutation({
-    mutationFn: () => aplicarRegaloCumple(pedidoId),
+    mutationFn: (opcionProductoId) => aplicarRegaloCumple(pedidoId, opcionProductoId),
     onSuccess: () => { setError(null); refrescar(); },
     onError: (err) => { alError(err); refrescar(); },
   });
@@ -88,7 +91,8 @@ export default function ClientePedido({ pedidoId, pedido, puedeAsignar, puedeReg
         <AvisoRegaloCumple
           disponible={regalo}
           aplicado={conRegalo}
-          onAplicar={() => aplicar.mutate()}
+          opcionElegida={opcionEnPedido?.producto_id ?? null}
+          onAplicar={(opcionProductoId) => aplicar.mutate(opcionProductoId)}
           onQuitar={() => quitar.mutate()}
           cargando={aplicar.isPending || quitar.isPending}
         />

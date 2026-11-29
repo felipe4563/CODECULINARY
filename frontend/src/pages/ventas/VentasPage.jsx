@@ -667,6 +667,8 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
   const [mostrarRuleta, setMostrarRuleta] = useState(false);
   const [verQrPropio, setVerQrPropio] = useState(false);
   const [aplicarRegalo, setAplicarRegalo] = useState(false);
+  // Opción del grupo elegida al aplicar, atada al nivel: { nivelId, productoId } | null.
+  const [opcionRegalo, setOpcionRegalo] = useState(null);
   const qrPos = useQrPos();
 
   const { data: config = {} } = useQuery({ queryKey: ['configuracion'], queryFn: getConfiguracion, staleTime: 60_000 });
@@ -679,8 +681,23 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
   // no se muestran las líneas de regalo ni se deja confirmar el cobro: la
   // respuesta anterior podía tener otro nivel.
   const { regalo, pendiente: regaloPendiente } = useRegaloDisponible(clienteFidelidad?.id, puedeCanjearPuntos ? puntosCanjear : 0);
-  if (aplicarRegalo && !regaloPendiente && regalo && !regalo.disponible) setAplicarRegalo(false);
-  const regaloActivo = aplicarRegalo && !regaloPendiente && regalo?.disponible === true;
+  // Si el nivel tiene grupo de opciones, la elección debe ser de ese mismo
+  // nivel y seguir disponible; si cambió el nivel o la opción dejó de estar
+  // disponible, se limpia la elección y se desmarca el regalo.
+  const nivelRegalo = regalo?.disponible ? regalo.nivel : null;
+  const opcionesRegalo = nivelRegalo?.opciones || [];
+  const opcionRegaloSel = opcionRegalo && nivelRegalo && opcionRegalo.nivelId === nivelRegalo.id
+    ? opcionesRegalo.find((o) => o.disponible && Number(o.producto_id) === opcionRegalo.productoId) ?? null
+    : null;
+  if (opcionRegalo && !regaloPendiente && nivelRegalo && opcionRegalo.nivelId !== nivelRegalo.id) setOpcionRegalo(null);
+  if (aplicarRegalo && !regaloPendiente && regalo
+    && (!regalo.disponible || (opcionesRegalo.length > 0 && !opcionRegaloSel))) {
+    setAplicarRegalo(false);
+    setOpcionRegalo(null);
+  }
+  const regaloActivo = aplicarRegalo && !regaloPendiente && regalo?.disponible === true
+    && (opcionesRegalo.length === 0 || !!opcionRegaloSel);
+  const lineasRegalo = regaloActivo ? [...nivelRegalo.productos, ...(opcionRegaloSel ? [opcionRegaloSel] : [])] : [];
   const esperandoRegalo = aplicarRegalo && regaloPendiente;
 
   const descuentoCupon = cuponAplicado?.descuento ?? 0;
@@ -706,6 +723,7 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
       cupon_codigo: cuponAplicado?.codigo,
       qr_confirmado: qrConfirmado,
       aplicar_regalo_cumple: regaloActivo || undefined,
+      regalo_opcion_producto_id: regaloActivo && opcionRegaloSel ? Number(opcionRegaloSel.producto_id) : undefined,
     }),
     onSuccess: (resultado) => {
       setVerQrPropio(false);
@@ -820,7 +838,7 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
 
         <ClienteFidelidad
           cliente={clienteFidelidad}
-          onCambiarCliente={(c) => { setClienteFidelidad(c); setAplicarRegalo(false); }}
+          onCambiarCliente={(c) => { setClienteFidelidad(c); setAplicarRegalo(false); setOpcionRegalo(null); }}
           puntosCanjear={puntosCanjear}
           onCambiarPuntos={(puntos, descuento) => { setPuntosCanjear(puntos); setDescuentoPuntos(descuento); }}
           metodoPago={metodo}
@@ -830,13 +848,17 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
           <AvisoRegaloCumple
             disponible={regaloPendiente ? null : regalo}
             aplicado={aplicarRegalo}
-            onAplicar={() => setAplicarRegalo(true)}
-            onQuitar={() => setAplicarRegalo(false)}
+            opcionElegida={opcionRegalo?.productoId ?? null}
+            onAplicar={(opcionProductoId) => {
+              setOpcionRegalo(opcionProductoId != null && regalo?.nivel ? { nivelId: regalo.nivel.id, productoId: Number(opcionProductoId) } : null);
+              setAplicarRegalo(true);
+            }}
+            onQuitar={() => { setAplicarRegalo(false); setOpcionRegalo(null); }}
           />
         )}
         {regaloActivo && (
           <div className="border border-border rounded-xl divide-y divide-border">
-            {regalo.nivel.productos.map((p) => (
+            {lineasRegalo.map((p) => (
               <div key={p.producto_id} className="px-3 py-1.5 flex items-center justify-between gap-2 text-sm">
                 <span className="truncate text-foreground">
                   <span className="mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-pink-100 text-pink-700 dark:bg-pink-900/40 dark:text-pink-300">REGALO</span>
