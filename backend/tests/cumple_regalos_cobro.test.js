@@ -227,6 +227,29 @@ describe('Cobro con regalo de cumpleaños', () => {
     expect(await puntosDe(c)).toBe(1000 - 1000 + 50 + 155);
   });
 
+  it('dos cobros en paralelo de clientes distintos: los dos se quedan con su regalo, sin deadlock', async () => {
+    const a = await nuevoCliente(1000);
+    const b = await nuevoCliente(1000);
+    const pa = await pedidoConRegalo(a);
+    const pb = await pedidoConRegalo(b);
+    const rs = await Promise.all([cobrar(pa, { monto_recibido: 50 }), cobrar(pb, { monto_recibido: 50 })]);
+    expect(rs.map((r) => r.status)).toEqual([200, 200]);
+    expect(await CumpleRegaloCanjeado.count({ where: { cliente_id: [a.id, b.id] } })).toBe(2);
+    const peds = await Pedido.findAll({ where: { id: [pa.id, pb.id] } });
+    expect(peds.map((x) => x.puntos_regalo)).toEqual([1000, 1000]);
+    expect(await puntosDe(a)).toBe(50);
+    expect(await puntosDe(b)).toBe(50);
+  });
+
+  it('puntos_canjear como texto: se suman como número en la validación', async () => {
+    const c = await nuevoCliente(1000);
+    const p = await pedidoConRegalo(c);
+    const res = await cobrar(p, { monto_recibido: 95, puntos_canjear: '300' });
+    expect(res.status).toBe(200);
+    expect((await Pedido.findByPk(p.id)).puntos_regalo).toBe(200);
+    expect(await puntosDe(c)).toBe(1000 - 300 - 200 + 95);
+  });
+
   it('en paralelo con efectivo justo: el que pierde el regalo recibe 409 con el ajuste y no se escribe nada', async () => {
     const c = await nuevoCliente(1000);
     const p1 = await pedidoConRegalo(c);

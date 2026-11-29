@@ -482,7 +482,7 @@ async function _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, 
     if (regalo.lineasCobradas.length) detalles = await _detallesActuales(pedido.id, transaction);
     if (puntosRegalo > 0) {
       clienteBloqueado = clienteBloqueado ?? await Cliente.findByPk(pedido.cliente_id, { transaction, lock: transaction.LOCK.UPDATE });
-      if (!clienteBloqueado || puntosRegalo + puntosCanjeados > clienteBloqueado.puntos) {
+      if (!clienteBloqueado || puntosRegalo + (Number(puntosCanjeados) || 0) > Number(clienteBloqueado.puntos)) {
         throw Object.assign(new Error('El cliente no tiene suficientes puntos'), { status: 400 });
       }
     }

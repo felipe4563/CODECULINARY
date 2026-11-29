@@ -24,10 +24,14 @@ function _notaAjuste(nota) {
   return nota ? `${nota} ${NOTA_AJUSTE}` : NOTA_AJUSTE;
 }
 
-// Decide qué nivel le toca al cliente hoy. Con `bloquear`, el cliente y el
-// canje del año se leen con FOR UPDATE (lectura actual, no la foto de la
-// transacción): así dos cobros simultáneos del mismo cliente se serializan.
-// El pedido ya debe estar bloqueado por quien llama (orden: pedido → cliente).
+// Decide qué nivel le toca al cliente hoy. Con `bloquear`, el cliente se lee
+// con FOR UPDATE (lectura actual): así dos cobros simultáneos del mismo
+// cliente se serializan y los puntos son los reales. El canje del año se lee
+// SIN lock: un FOR UPDATE sobre una fila inexistente toma un gap lock que
+// puede trabar los INSERT de cobros de OTROS clientes en el mismo hueco. Si
+// esa lectura no ve un canje recién confirmado, el índice único lo frena en
+// resolverRegaloAlCobrar y todo se cobra. El pedido ya debe estar bloqueado
+// por quien llama (orden: pedido → cliente).
 async function _nivelVigente(pedido, puntosCanjear, transaction, bloquear) {
   const lock = bloquear ? { transaction, lock: transaction.LOCK.UPDATE } : { transaction };
   const cfg = await configRegalo(transaction);
@@ -39,7 +43,7 @@ async function _nivelVigente(pedido, puntosCanjear, transaction, bloquear) {
   const { dentro, anio } = ventanaCumple(cliente.fecha_nacimiento, _hoyBolivia(), cfg.diasAnticipacion, cfg.vigenciaDias);
   if (!dentro) return { nivel: null, anio: null };
 
-  const canje = await CumpleRegaloCanjeado.findOne({ where: { cliente_id: cliente.id, anio_cumple: anio }, ...lock });
+  const canje = await CumpleRegaloCanjeado.findOne({ where: { cliente_id: cliente.id, anio_cumple: anio }, transaction });
   if (canje) return { nivel: null, anio };
 
   const niveles = await CumpleNivel.findAll({
