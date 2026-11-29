@@ -13,6 +13,11 @@ node_modules/
 
 # Dumps de base de datos (no subir datos/backups al repo)
 bd/
+*.sql
+*.sql.gz
+*.dump
+# ...excepto las migraciones y scripts SQL del sistema, que sí se suben
+!backend/database/**/*.sql
 
 # Archivos subidos por usuarios (imágenes de productos, logo, etc.)
 backend/uploads/*

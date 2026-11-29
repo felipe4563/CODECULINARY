@@ -39,9 +39,6 @@ main() {
     exit 1
   fi
 
-  local PREVIO
-  PREVIO="$(git rev-parse HEAD)"
-
   echo "==> Obteniendo cambios..."
   git pull --ff-only origin main
 
@@ -63,31 +60,43 @@ main() {
     intento=$((intento + 1))
   done
 
-  echo "==> Levantando contenedores..."
-  docker compose up -d --no-build --remove-orphans
-
-  # Las migraciones NO corren solas: avisar si este pull trajo alguna nueva.
-  local NUEVAS
-  NUEVAS="$(git diff --name-only --diff-filter=A "$PREVIO" HEAD -- backend/database/migrations || true)"
-  if [ -n "$NUEVAS" ]; then
-    echo ""
-    echo "ATENCIÓN: este despliegue trajo migraciones nuevas que hay que aplicar a mano:"
-    echo "$NUEVAS" | sed 's/^/    /'
-    echo "  Respaldá la base primero y aplicá cada una, por ejemplo:"
-    echo "    docker compose exec -T db sh -c 'mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" \"\$MYSQL_DATABASE\"' < backend/database/migrations/<archivo>.sql"
-    if echo "$NUEVAS" | grep -q '053_'; then
-      # La imagen no trae database/ (.dockerignore): se monta la carpeta del repo.
-      echo ""
-      echo "  CATÁLOGO POR SUCURSAL (053): hacelo en una ventana de mantenimiento, con todas"
-      echo "  las cajas cerradas y sin pedidos abiertos, en este orden:"
-      echo "    1. Respaldá la base."
-      echo "    2. Aplicá 053_catalogo_por_sucursal.sql (deja todo el catálogo en la sucursal principal)."
-      echo "    3. Inmediatamente después corré una sola vez el script de datos, que copia el catálogo"
-      echo "       a las demás sucursales (aborta si encuentra pedidos abiertos; --forzar lo salta):"
-      echo "         TAG=${TAG} docker compose run --rm --no-deps -v \"\$PWD/backend/database/scripts:/app/database/scripts:ro\" backend node database/scripts/migrar-catalogo-por-sucursal.js"
-      echo "    4. Revisá los omitidos que imprime (tipo · nombre · motivo) y completalos a mano."
+  echo "==> Migraciones de la base de datos..."
+  # Se aplican con la imagen NUEVA y antes de reemplazar el backend. La imagen
+  # no trae database/ (.dockerignore): se monta la carpeta del repo. Si hay
+  # pendientes, antes se respalda la base en ~/respaldos/. Si el respaldo o una
+  # migración fallan, el deploy se detiene aquí y sigue corriendo la versión
+  # anterior. Ojo: volver a una versión anterior con TAG=... NO deshace
+  # migraciones (para eso está el respaldo).
+  docker compose up -d --no-build --wait db
+  local MIGRAR=(docker compose run --rm --no-deps -T -v "$PWD/backend/database:/app/database:ro" backend node database/scripts/migrar.js)
+  local PENDIENTES
+  PENDIENTES="$("${MIGRAR[@]}" --pendientes | tail -1)" || PENDIENTES=""
+  if ! [[ "$PENDIENTES" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: no se pudo consultar las migraciones pendientes. Producción sigue con la versión anterior."
+    exit 1
+  fi
+  if [ "$PENDIENTES" = "0" ]; then
+    echo "    No hay migraciones pendientes."
+  else
+    echo "    Hay ${PENDIENTES} migración(es) pendiente(s). Respaldando la base primero..."
+    mkdir -p "$HOME/respaldos"
+    local RESPALDO
+    RESPALDO="$HOME/respaldos/$(basename "$PWD")_premigracion_$(date +%F_%H%M).sql.gz"
+    if ! docker compose exec -T db sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --single-transaction --no-tablespaces "$MYSQL_DATABASE" 2>/dev/null' | gzip > "$RESPALDO" \
+       || ! zcat "$RESPALDO" | tail -1 | grep -q "Dump completed"; then
+      echo "ERROR: no se pudo respaldar la base; no se aplicó ninguna migración. Producción sigue con la versión anterior."
+      exit 1
+    fi
+    echo "    Respaldo: $RESPALDO"
+    if ! "${MIGRAR[@]}"; then
+      echo "ERROR: falló una migración (ver arriba). El backend NO se actualizó."
+      echo "  Respaldo previo: $RESPALDO"
+      exit 1
     fi
   fi
+
+  echo "==> Levantando contenedores..."
+  docker compose up -d --no-build --remove-orphans
 
   echo "==> Limpiando imágenes viejas de este proyecto..."
   # Solo imágenes de ESTE repo (por su etiqueta de origen) que ningún
