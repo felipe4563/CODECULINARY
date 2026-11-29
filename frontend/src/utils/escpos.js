@@ -198,7 +198,8 @@ function buildCaja(data, logo) {
       const etiquetaCupon = 'Cupon' + (pedido.cupon ? ' (' + pedido.cupon.codigo + ')' : '');
       t.left().cols(etiquetaCupon, '-' + sym + ' ' + descuentoCupon.toFixed(2));
       const esCuponCumple = pedido.cupon && /^CUMPLE/.test(pedido.cupon.codigo);
-      if (esCuponCumple) {
+      // Con regalo por nivel el saludo sale en la sección del cliente (abajo).
+      if (esCuponCumple && !(puntosRegalo > 0)) {
         const nombreCumple = (pedido.cliente && pedido.cliente.nombre) ? pedido.cliente.nombre.toUpperCase() : '';
         t.center().bold(true).line('*** FELIZ CUMPLEAÑOS' + (nombreCumple ? ' ' + nombreCumple : '') + ' ***').bold(false);
       }
@@ -215,7 +216,11 @@ function buildCaja(data, logo) {
 
   if (pedido.cliente && (puntosGanados > 0 || puntosRegalo > 0 || pedido.cliente.puntos != null)) {
     if (pedido.cliente.numero_documento || pedido.cliente.nombre) t.left().line('Cliente: ' + (pedido.cliente.numero_documento || pedido.cliente.nombre));
-    if (puntosRegalo > 0) t.left().line('Regalo de cumpleaños (-' + puntosRegalo + ' pts)');
+    if (puntosRegalo > 0) {
+      const nombreCumple = pedido.cliente.nombre ? pedido.cliente.nombre.toUpperCase() : '';
+      t.center().bold(true).line('*** FELIZ CUMPLEAÑOS' + (nombreCumple ? ' ' + nombreCumple : '') + ' ***').bold(false);
+      t.left().line('Regalo de cumpleaños (-' + puntosRegalo + ' pts)');
+    }
     if (puntosGanados > 0) t.left().line('+ ' + puntosGanados + ' puntos ganados');
     if (pedido.cliente.puntos != null) t.left().bold(true).line('Saldo puntos: ' + pedido.cliente.puntos).bold(false);
     t.rule('-');

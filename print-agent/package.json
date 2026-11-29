@@ -1,13 +1,13 @@
 {
   "name": "print-agent",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Agente de impresión térmica para restaurante",
   "main": "index.js",
   "bin": "index.js",
   "scripts": {
     "start": "node index.js --service",
-    "dev":   "node agent.js",
-    "test":  "node --test",
+    "dev": "node agent.js",
+    "test": "node --test",
     "build": "pkg . --targets node18-win-x64 --output dist/agente-impresion.exe --compress GZip",
     "publicar": "node scripts/publicar.js"
   },
