@@ -28,6 +28,14 @@ async function crear(req, res, next) {
   } catch (err) { next(err); }
 }
 
+// 409 por ajuste del regalo de cumpleaños: además del mensaje, la caja
+// necesita el ajuste y el total nuevo para mostrar el aviso.
+function _respuestaAjusteRegalo(err, res) {
+  if (!err || !Array.isArray(err.ajuste)) return false;
+  res.status(err.status || 409).json({ ok: false, mensaje: err.message, ajuste: err.ajuste, total: err.total });
+  return true;
+}
+
 async function crearCompleta(req, res, next) {
   try {
     const { tipo, items, metodo_pago } = req.body;
@@ -36,7 +44,7 @@ async function crearCompleta(req, res, next) {
     if (!metodo_pago) return res.status(400).json({ ok: false, mensaje: 'metodo_pago es requerido (efectivo|qr)' });
     const datos = { ...req.body, usuario_id: req.usuario.id };
     res.status(201).json({ ok: true, datos: await svc.crearCompleta(datos) });
-  } catch (err) { next(err); }
+  } catch (err) { if (!_respuestaAjusteRegalo(err, res)) next(err); }
 }
 
 async function agregarItem(req, res, next) {
@@ -80,7 +88,12 @@ async function cobrar(req, res, next) {
     const { metodo_pago } = req.body;
     if (!metodo_pago) return res.status(400).json({ ok: false, mensaje: 'metodo_pago es requerido (efectivo|qr)' });
     res.json({ ok: true, datos: await svc.cobrar(req.params.id, req.usuario.id, req.body, _alcance(req)) });
-  } catch (err) { next(err); }
+  } catch (err) { if (!_respuestaAjusteRegalo(err, res)) next(err); }
+}
+
+async function ajusteRegaloCumple(req, res, next) {
+  try { res.json({ ok: true, datos: await svc.ajusteRegaloCumple(req.params.id, req.query.puntos_canjear, _alcance(req)) }); }
+  catch (err) { next(err); }
 }
 
 async function cancelar(req, res, next) {
@@ -113,4 +126,4 @@ async function cancelarPagoQr(req, res, next) {
   catch (err) { next(err); }
 }
 
-module.exports = { listar, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem, asignarCliente, aplicarRegaloCumple, quitarRegaloCumple, cobrar, cancelar, listarCocina, marcarListo, marcarEntregado, estadoPagoQr, cancelarPagoQr };
+module.exports = { listar, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem, asignarCliente, aplicarRegaloCumple, quitarRegaloCumple, ajusteRegaloCumple, cobrar, cancelar, listarCocina, marcarListo, marcarEntregado, estadoPagoQr, cancelarPagoQr };

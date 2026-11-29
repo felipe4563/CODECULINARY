@@ -17,6 +17,7 @@ router.post('/:id/items', verificarPermiso('ventas', 'crear'), ctrl.agregarItem)
 router.put('/:id/items/:item_id', verificarPermiso('ventas', 'crear'), ctrl.actualizarItem);
 router.delete('/:id/items/:item_id', verificarPermiso('ventas', 'crear'), ctrl.eliminarItem);
 router.patch('/:id/cliente', verificarPermiso('ventas', 'crear'), ctrl.asignarCliente);
+router.get('/:id/regalo-cumple/ajuste', verificarPermiso('ventas', 'cobrar'), ctrl.ajusteRegaloCumple);
 router.post('/:id/regalo-cumple', verificarPermiso('ventas', 'cobrar'), ctrl.aplicarRegaloCumple);
 router.delete('/:id/regalo-cumple', verificarPermiso('ventas', 'cobrar'), ctrl.quitarRegaloCumple);
 router.post('/:id/cobrar', verificarPermiso('ventas', 'cobrar'), requiereSucursalActiva, ctrl.cobrar);

@@ -12,6 +12,7 @@ const { estaActivoHoy } = require('../../utils/disponibilidad');
 const { resolver: _resolverCupon } = require('../cupones/cupones.service');
 const mesasService = require('../mesas/mesas.service');
 const { regaloDisponible } = require('../cumpleRegalos/cumpleRegalos.service');
+const { previsualizarAjuste, resolverRegaloAlCobrar } = require('../cumpleRegalos/cobro');
 
 // Rango del día calendario en hora de Bolivia (-04:00), sin depender de la
 // zona horaria del proceso de Node/VPS. Por defecto usa el momento actual;
@@ -142,6 +143,21 @@ async function _resolverCanje(cliente_id, puntos_canjear, cfg, transaction, meto
     throw Object.assign(new Error('El cliente no tiene suficientes puntos'), { status: 400 });
   }
   return { puntos: puntos_canjear, descuento: puntos_canjear * cfg.valorPunto, cliente };
+}
+
+// El total del pedido cambió por el ajuste del regalo de cumpleaños (spec
+// §5.5): el cajero tiene que ver el ajuste antes de cobrar. El controlador
+// devuelve `ajuste` y `total` junto al mensaje.
+function _errorAjusteRegalo(ajuste, total) {
+  return Object.assign(
+    new Error('El regalo de cumpleaños cambió. Revisá el ajuste y el nuevo total antes de cobrar.'),
+    { status: 409, ajuste, total }
+  );
+}
+
+async function _detallesActuales(pedido_id, transaction) {
+  const filas = await DetallePedido.findAll({ where: { pedido_id }, order: [['id', 'ASC']], transaction });
+  return filas.map((d) => ({ id: d.id, producto_id: d.producto_id, combo_id: d.combo_id, cantidad: d.cantidad, precio: parseFloat(d.precio) }));
 }
 
 // Traduce un ítem del pedido (cantidad o peso) a los valores que se guardan
@@ -432,10 +448,12 @@ async function _sesionCajaParaAsiento(pedido, transaction) {
  * libro de caja y libera la mesa si corresponde. Debe correr dentro de una
  * transacción activa.
  */
-async function _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, descuento = 0, propina = 0, usuario_id, puntos_canjear = 0, cupon_codigo, canjeYaReservado = false, qrManual = false }, transaction) {
+async function _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, descuento = 0, propina = 0, usuario_id, puntos_canjear = 0, cupon_codigo, canjeYaReservado = false, qrManual = false, regaloTotalEsperado = null }, transaction) {
   const cfgFidelidad = await _configFidelidad(transaction);
 
   let puntosCanjeados, descuentoPuntos, clienteBloqueado;
+  let puntosRegalo = 0;
+  let regalo = null;
   let cupon, descuentoCupon;
   if (canjeYaReservado) {
     // Pago QR: los puntos y el cupón ya se reservaron al generar el QR (ver
@@ -450,11 +468,35 @@ async function _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, 
   } else {
     ({ puntos: puntosCanjeados, descuento: descuentoPuntos, cliente: clienteBloqueado } =
       await _resolverCanje(pedido.cliente_id, puntos_canjear, cfgFidelidad, transaction, metodo_pago));
+
+    // Regalo de cumpleaños: el nivel se recalcula con los puntos de este
+    // momento menos el canje en Bs; lo que el nivel ya no cubre se cobra a
+    // precio normal (sube pedido.total). Va antes del cupón para que este se
+    // calcule sobre el total ajustado. Con el QR de CodePay
+    // (canjeYaReservado) no se toca acá.
+    regalo = await resolverRegaloAlCobrar({ pedido, puntos_canjear: puntosCanjeados, usuario_id, transaction });
+    if (regaloTotalEsperado !== null && Math.abs(regalo.total - regaloTotalEsperado) > 0.01) {
+      throw _errorAjusteRegalo(regalo.ajuste, regalo.total);
+    }
+    puntosRegalo = regalo.puntosRegalo;
+    if (regalo.lineasCobradas.length) detalles = await _detallesActuales(pedido.id, transaction);
+    if (puntosRegalo > 0) {
+      clienteBloqueado = clienteBloqueado ?? await Cliente.findByPk(pedido.cliente_id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!clienteBloqueado || puntosRegalo + puntosCanjeados > clienteBloqueado.puntos) {
+        throw Object.assign(new Error('El cliente no tiene suficientes puntos'), { status: 400 });
+      }
+    }
+
     ({ cupon, descuento: descuentoCupon } =
       await _resolverCupon(cupon_codigo, parseFloat(pedido.total) - parseFloat(descuento), pedido.cliente_id, transaction, detalles));
   }
 
   const monto_neto = Math.max(0, parseFloat(pedido.total) - parseFloat(descuento) - descuentoPuntos - descuentoCupon + parseFloat(propina));
+  // Si otro cobro cambió el regalo entre la consulta previa y este momento
+  // y el efectivo recibido ya no alcanza, se rechaza con el ajuste nuevo.
+  if (regalo && regalo.ajuste.length && metodo_pago === 'efectivo' && _montoInsuficiente(monto_recibido, monto_neto)) {
+    throw _errorAjusteRegalo(regalo.ajuste, regalo.total);
+  }
   const cambio = metodo_pago === 'efectivo' ? parseFloat(monto_recibido) - monto_neto : 0;
   const puntosGanados = (pedido.cliente_id && cfgFidelidad.activa) ? Math.floor(monto_neto * cfgFidelidad.puntosPorBs) : 0;
 
@@ -462,19 +504,20 @@ async function _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, 
     estado: 'completado', metodo_pago, monto_recibido: monto_recibido || monto_neto, cambio, descuento, propina,
     puntos_ganados: puntosGanados, puntos_canjeados: puntosCanjeados, descuento_cupon: descuentoCupon,
   };
-  if (!canjeYaReservado) datosPedido.cupon_id = cupon ? cupon.id : null;
+  if (!canjeYaReservado) Object.assign(datosPedido, { cupon_id: cupon ? cupon.id : null, puntos_regalo: puntosRegalo });
   if (qrManual) Object.assign(datosPedido, { qr_tipo: 'manual', qr_confirmado_por: usuario_id });
   await pedido.update(datosPedido, { transaction });
 
   if (cupon) await cupon.update({ usos_actuales: cupon.usos_actuales + 1, usado_en: new Date() }, { transaction });
 
   // Si el canje ya se reservó (QR), el saldo solo se mueve para acreditar lo
-  // ganado. Si no (efectivo), falta descontar el canje además de acreditar.
+  // ganado. Si no (efectivo), falta descontar el canje y el regalo además de
+  // acreditar — todo en una sola actualización.
   const faltaDescontarCanje = !canjeYaReservado && puntosCanjeados > 0;
-  if (pedido.cliente_id && (puntosGanados > 0 || faltaDescontarCanje)) {
+  if (pedido.cliente_id && (puntosGanados > 0 || faltaDescontarCanje || puntosRegalo > 0)) {
     const cliente = clienteBloqueado ?? await Cliente.findByPk(pedido.cliente_id, { transaction, lock: transaction.LOCK.UPDATE });
     if (cliente) {
-      const delta = puntosGanados - (faltaDescontarCanje ? puntosCanjeados : 0);
+      const delta = puntosGanados - (faltaDescontarCanje ? puntosCanjeados : 0) - puntosRegalo;
       await cliente.update({ puntos: cliente.puntos + delta }, { transaction });
     }
   }
@@ -905,7 +948,7 @@ async function procesarWebhookPagoQr({ event, order_id }) {
   }
 }
 
-async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente, tipo_documento, notas, items, metodo_pago, monto_recibido, descuento = 0, propina = 0, sesion_caja_id, usuario_id, cliente_id, puntos_canjear = 0, cupon_codigo, mesa_sesion_id = null, origen = 'staff', direccion_entrega = null, telefono_cliente = null, origen_app = null, qr_confirmado = false }) {
+async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente, tipo_documento, notas, items, metodo_pago, monto_recibido, descuento = 0, propina = 0, sesion_caja_id, usuario_id, cliente_id, puntos_canjear = 0, cupon_codigo, mesa_sesion_id = null, origen = 'staff', direccion_entrega = null, telefono_cliente = null, origen_app = null, qr_confirmado = false, aplicar_regalo_cumple = false }) {
   if (!sesion_caja_id) {
     throw Object.assign(new Error('No hay caja abierta. Abre la caja antes de crear una orden.'), { status: 409 });
   }
@@ -958,7 +1001,21 @@ async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente,
   }
 
   const cfgFidelidad = await _configFidelidad();
-  const { descuento: descuentoPuntos } = await _resolverCanje(cliente_id, puntos_canjear, cfgFidelidad, null, metodo_pago);
+  const { puntos: puntosEfectivos, descuento: descuentoPuntos } = await _resolverCanje(cliente_id, puntos_canjear, cfgFidelidad, null, metodo_pago);
+
+  // Venta rápida: el frontend manda el flag solo si mostró el aviso del
+  // regalo. Si ya no está disponible se ignora (sin error). Las líneas van a
+  // Bs 0 y el cobro las resuelve como cualquier pedido (_finalizarVenta).
+  let conRegalo = false;
+  if (aplicar_regalo_cumple && cliente_id) {
+    const r = await regaloDisponible({ cliente_id, sucursal_id, puntos_canjear: puntosEfectivos });
+    if (r.disponible) {
+      conRegalo = true;
+      for (const prod of r.nivel.productos) {
+        productos.push({ item: { producto_id: prod.producto_id }, linea: { cantidad: prod.cantidad, precio: 0, peso: null }, esRegalo: true });
+      }
+    }
+  }
 
   const total = productos.reduce((sum, { linea }) => sum + linea.cantidad * linea.precio, 0);
   const itemsCupon = productos.map(({ item, combo, linea }) => ({ producto_id: combo ? null : item.producto_id, cantidad: linea.cantidad, precio: linea.precio }));
@@ -994,12 +1051,13 @@ async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente,
     }, { transaction: t });
 
     const detalles = [];
-    for (const { item, combo, linea, opcionesPorProducto } of productos) {
+    for (const { item, combo, linea, opcionesPorProducto, esRegalo } of productos) {
       const detallePedido = await DetallePedido.create({
         pedido_id: pedido.id,
         producto_id: combo ? null : item.producto_id,
         combo_id: combo ? item.combo_id : null,
         cantidad: linea.cantidad, precio: linea.precio, peso: linea.peso, nota: item.nota,
+        es_regalo: esRegalo ? 1 : 0,
       }, { transaction: t });
       if (!combo && item.opcion_ids?.length) {
         await DetallePedidoOpcion.bulkCreate(
@@ -1017,7 +1075,11 @@ async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente,
     }
 
     if (!qrCodepay && metodo_pago !== 'diferido') {
-      await _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, descuento, propina, usuario_id, puntos_canjear, cupon_codigo, qrManual }, t);
+      await _finalizarVenta({
+        pedido, detalles, metodo_pago, monto_recibido, descuento, propina, usuario_id, puntos_canjear, cupon_codigo, qrManual,
+        // QR propio: el comprobante es por el total que vio el cajero.
+        regaloTotalEsperado: conRegalo && qrManual ? total : null,
+      }, t);
     }
 
     return pedido.id;
@@ -1226,7 +1288,7 @@ async function eliminarItem(pedido_id, item_id, alcance) {
   emitir('restaurante:actualizar', { tipo: 'pedido_items' });
 }
 
-async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, descuento = 0, propina = 0, cliente_id, puntos_canjear = 0, cupon_codigo, qr_confirmado = false }, alcance) {
+async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, descuento = 0, propina = 0, cliente_id, puntos_canjear = 0, cupon_codigo, qr_confirmado = false, total_esperado }, alcance) {
   const pedido = await Pedido.findByPk(pedido_id, { include: INCLUDE_PEDIDO_COMPLETO });
   if (!pedido) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
   _verificarAlcance(pedido, alcance);
@@ -1242,22 +1304,34 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
     await pedido.update({ cliente_id });
   }
 
+  // Mismo criterio que crearCompleta: con QR propio el cajero ya confirmó el
+  // comprobante, así que se cobra directo; con CodePay se genera el QR.
+  const qrManual = metodo_pago === 'qr' && await _qrPosManual();
+  const qrCodepay = metodo_pago === 'qr' && !qrManual;
+
   const cfgFidelidad = await _configFidelidad();
-  const { descuento: descuentoPuntos } = await _resolverCanje(pedido.cliente_id, puntos_canjear, cfgFidelidad, null, metodo_pago);
+  const { puntos: puntosEfectivos, descuento: descuentoPuntos } = await _resolverCanje(pedido.cliente_id, puntos_canjear, cfgFidelidad, null, metodo_pago);
+
+  // Regalo de cumpleaños: el ajuste se calcula primero en modo consulta
+  // (sin escribir). Si el cajero vio otro total, se rechaza con el ajuste.
+  const previa = qrCodepay ? null : await previsualizarAjuste(pedido, puntosEfectivos);
+  const totalCobro = previa ? previa.total : parseFloat(pedido.total);
+  const totalEsperadoEnviado = total_esperado !== undefined && total_esperado !== null && total_esperado !== '';
+  if (previa && totalEsperadoEnviado && Math.abs(parseFloat(total_esperado) - previa.total) > 0.01) {
+    throw _errorAjusteRegalo(previa.ajuste, previa.total);
+  }
+
   const itemsCupon = pedido.detalles.map((d) => ({ producto_id: d.producto_id, cantidad: d.cantidad, precio: parseFloat(d.precio) }));
-  const { descuento: descuentoCupon } = await _resolverCupon(cupon_codigo, parseFloat(pedido.total) - parseFloat(descuento), pedido.cliente_id, undefined, itemsCupon);
-  const monto_neto = Math.max(0, parseFloat(pedido.total) - parseFloat(descuento) - descuentoPuntos - descuentoCupon + parseFloat(propina));
+  const { descuento: descuentoCupon } = await _resolverCupon(cupon_codigo, totalCobro - parseFloat(descuento), pedido.cliente_id, undefined, itemsCupon);
+  const monto_neto = Math.max(0, totalCobro - parseFloat(descuento) - descuentoPuntos - descuentoCupon + parseFloat(propina));
 
   if (metodo_pago === 'efectivo' && _montoInsuficiente(monto_recibido, monto_neto)) {
     throw Object.assign(new Error('Monto recibido insuficiente'), { status: 400 });
   }
 
-  // Mismo criterio que crearCompleta: con QR propio el cajero ya confirmó el
-  // comprobante, así que se cobra directo; con CodePay se genera el QR.
-  const qrManual = metodo_pago === 'qr' && await _qrPosManual();
   if (qrManual && !qr_confirmado) throw _errorQrSinConfirmar();
 
-  if (metodo_pago === 'qr' && !qrManual) {
+  if (qrCodepay) {
     // El cupón (igual que los puntos) se reserva dentro de iniciarPagoQr,
     // porque el monto cobrado por QR queda fijo desde que se genera.
     const pago_qr = await iniciarPagoQr(pedido, { descuento, propina, puntos_canjear, cupon_codigo, items: itemsCupon });
@@ -1265,7 +1339,21 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
   }
 
   const detalles = pedido.detalles.map((d) => ({ id: d.id, producto_id: d.producto_id, combo_id: d.combo_id, cantidad: d.cantidad, precio: parseFloat(d.precio) }));
-  await sequelize.transaction((t) => _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, descuento, propina, usuario_id, puntos_canjear, cupon_codigo, qrManual }, t));
+  // El pedido se bloquea antes que el cliente (mismo orden que la
+  // confirmación del QR), así dos cobros del mismo pedido no se pisan.
+  const montoNetoFinal = await sequelize.transaction(async (t) => {
+    const bloqueado = await Pedido.findByPk(pedido_id, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!bloqueado || !['pendiente', 'listo'].includes(bloqueado.estado)) {
+      throw Object.assign(new Error('El pedido no puede cobrarse'), { status: 409 });
+    }
+    return _finalizarVenta({
+      pedido: bloqueado, detalles, metodo_pago, monto_recibido, descuento, propina, usuario_id, puntos_canjear, cupon_codigo, qrManual,
+      // Con total_esperado (o QR propio, cuyo comprobante es por un monto
+      // fijo) el total no puede cambiar dentro de la transacción. Sin él,
+      // el efectivo solo se rechaza si ya no alcanza (ver _finalizarVenta).
+      regaloTotalEsperado: previa && (totalEsperadoEnviado || qrManual) ? previa.total : null,
+    }, t);
+  });
   await Pedido.update({ estado_cocina: null }, { where: { id: pedido_id } });
 
   const cobrado = await obtener(pedido_id);
@@ -1277,9 +1365,16 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
   // una comanda duplicada real (fuera de la ventana de dedup del agente de
   // impresión) que podría hacer que la cocina vuelva a cocinar un pedido ya
   // entregado.
-  const cambio = metodo_pago === 'efectivo' ? parseFloat(monto_recibido) - monto_neto : 0;
+  const cambio = metodo_pago === 'efectivo' ? parseFloat(monto_recibido) - montoNetoFinal : 0;
   const datos_impresion = await _emitirImpresion(cobrado, metodo_pago, cambio, pedido.sucursal_id, undefined, { suprimirCocina: pedido.origen === 'app_externa' });
   return { ...cobrado.toJSON(), datos_impresion };
+}
+
+async function ajusteRegaloCumple(pedido_id, puntos_canjear, alcance) {
+  const pedido = await Pedido.findByPk(pedido_id);
+  if (!pedido) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
+  _verificarAlcance(pedido, alcance);
+  return previsualizarAjuste(pedido, Math.max(0, Math.floor(Number(puntos_canjear) || 0)));
 }
 
 async function cancelar(pedido_id, usuario_id, alcance) {
@@ -1342,7 +1437,8 @@ async function marcarEntregado(pedido_id, alcance) {
 
 module.exports = {
   listar, listarCocina, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem,
-  asignarCliente, aplicarRegaloCumple, quitarRegaloCumple,
+  asignarCliente, aplicarRegaloCumple, quitarRegaloCumple, ajusteRegaloCumple,
   cobrar, cancelar, marcarListo, marcarEntregado,
   consultarEstadoPagoQr, cancelarPagoQr, procesarWebhookPagoQr, revertirPagosQrVencidos,
+  _precioConPromocion,
 };
