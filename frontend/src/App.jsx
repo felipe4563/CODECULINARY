@@ -4,6 +4,7 @@ import { router } from './router/index.jsx';
 import { useTheme } from './hooks/useTheme';
 import OfflineIndicator from './components/pwa/OfflineIndicator';
 import InstallPrompt from './components/pwa/InstallPrompt';
+import BotonActualizar from './components/pwa/BotonActualizar';
 import BrandTheme from './components/theme/BrandTheme';
 
 const queryClient = new QueryClient({
@@ -25,6 +26,7 @@ export default function App() {
       <BrandTheme />
       <OfflineIndicator />
       <InstallPrompt />
+      <BotonActualizar />
       <RouterProvider router={router} />
     </QueryClientProvider>
   );
