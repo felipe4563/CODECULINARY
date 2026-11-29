@@ -10,7 +10,7 @@ const {
 } = require('../../models');
 const { _hoyBolivia } = require('../../jobs/cumpleanos.job');
 const { configRegalo } = require('./cumpleRegalos.service');
-const { ventanaCumple, elegirNivel, ajustarLineas } = require('./regla');
+const { ventanaCumple, elegirNivelParaLineas, ajustarLineas } = require('./regla');
 
 const NOTA_AJUSTE = '[regalo-ajuste]';
 
@@ -32,7 +32,7 @@ function _notaAjuste(nota) {
 // esa lectura no ve un canje recién confirmado, el índice único lo frena en
 // resolverRegaloAlCobrar y todo se cobra. El pedido ya debe estar bloqueado
 // por quien llama (orden: pedido → cliente).
-async function _nivelVigente(pedido, puntosCanjear, transaction, bloquear) {
+async function _nivelVigente(pedido, lineasRegalo, puntosCanjear, transaction, bloquear) {
   const lock = bloquear ? { transaction, lock: transaction.LOCK.UPDATE } : { transaction };
   const cfg = await configRegalo(transaction);
   if (!cfg.activo || !pedido.cliente_id) return { nivel: null, anio: null };
@@ -51,22 +51,23 @@ async function _nivelVigente(pedido, puntosCanjear, transaction, bloquear) {
     include: [{ model: CumpleNivelProducto, as: 'productos' }],
     transaction,
   });
-  const elegido = elegirNivel(niveles.map((n) => ({
+  const elegido = elegirNivelParaLineas(niveles.map((n) => ({
     id: Number(n.id),
     nombre: n.nombre,
     puntos_meta: Number(n.puntos_meta),
     activo: n.activo,
     productos: (n.productos || []).map((p) => ({ producto_id: Number(p.producto_id), cantidad: Number(p.cantidad) })),
-  })), (Number(cliente.puntos) || 0) - puntosCanjear);
+  })), (Number(cliente.puntos) || 0) - puntosCanjear, _lineasPuras(lineasRegalo));
   return { nivel: elegido, anio };
+}
+
+function _lineasPuras(lineasRegalo) {
+  return lineasRegalo.map((l) => ({ id: Number(l.id), producto_id: Number(l.producto_id), cantidad: Number(l.cantidad) }));
 }
 
 // Arma el ajuste de las líneas de regalo para `nivel` (o null: todo se cobra).
 async function _ajustePara(pedido, lineasRegalo, nivel, transaction) {
-  const resultado = ajustarLineas(
-    lineasRegalo.map((l) => ({ id: Number(l.id), producto_id: Number(l.producto_id), cantidad: Number(l.cantidad) })),
-    nivel,
-  );
+  const resultado = ajustarLineas(_lineasPuras(lineasRegalo), nivel);
   // Un nivel que no deja nada gratis no se canjea (no se cobran puntos por nada).
   if (nivel && !resultado.some((r) => r.cantidadGratis > 0)) return _ajustePara(pedido, lineasRegalo, null, transaction);
 
@@ -106,7 +107,7 @@ async function _planificar(pedido, puntos_canjear, transaction, bloquear) {
   if (!lineasRegalo.length) {
     return { lineasRegalo, cambios: [], ajuste: [], total: _redondear(parseFloat(pedido.total)), nivel: null, puntosRegalo: 0, anio: null };
   }
-  const { nivel, anio } = await _nivelVigente(pedido, _puntos(puntos_canjear), transaction, bloquear);
+  const { nivel, anio } = await _nivelVigente(pedido, lineasRegalo, _puntos(puntos_canjear), transaction, bloquear);
   const plan = await _ajustePara(pedido, lineasRegalo, nivel, transaction);
   return { lineasRegalo, anio, ...plan };
 }

@@ -22,9 +22,6 @@ cd backend && npm install --omit=dev && cd ..
 echo "==> Publicando agente de impresión..."
 if (cd print-agent && npm ci && npm run publicar); then echo "    agente publicado"; else echo "    AVISO: no se pudo construir el agente; se sigue ofreciendo la versión anterior"; fi
 
-echo "==> Construyendo frontend..."
-cd frontend && npm install && npm run build && cd ..
-
 echo "==> Migraciones de la base de datos..."
 # Aplica las migraciones pendientes (backend/database/scripts/migrar.js).
 # Si hay alguna, antes respalda la base en ~/respaldos/. Si el respaldo o una
@@ -51,6 +48,9 @@ else
   echo "    Respaldo: $RESPALDO"
   (cd backend && node database/scripts/migrar.js)
 fi
+
+echo "==> Construyendo frontend..."
+cd frontend && npm install && npm run build && cd ..
 
 echo "==> Reiniciando servicio..."
 pm2 reload salybrasas-api

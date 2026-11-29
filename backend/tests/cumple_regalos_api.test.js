@@ -108,6 +108,13 @@ describe('API de regalo de cumpleaños por niveles', () => {
       expect(res.status).toBe(400);
     });
 
+    it('el mismo producto dos veces en un nivel → 400', async () => {
+      const res = await request(app).post('/api/v1/cumple-regalos/niveles').set(auth())
+        .send({ nombre: 'Doble', puntos_meta: 400, productos: [{ producto_id: prodA.id, cantidad: 1 }, { producto_id: prodA.id, cantidad: 2 }] });
+      expect(res.status).toBe(400);
+      expect(res.body.mensaje).toBe('Un producto no puede repetirse en el mismo nivel');
+    });
+
     it('puntos_meta o cantidad inválidos → 400', async () => {
       const a = await request(app).post('/api/v1/cumple-regalos/niveles').set(auth())
         .send({ nombre: 'X', puntos_meta: 0, productos: [{ producto_id: prodA.id, cantidad: 1 }] });

@@ -181,6 +181,46 @@ describe('Cobro con regalo de cumpleaños', () => {
     expect(canje.nivel_id).toBe(n200.id);
     expect(canje.puntos).toBe(200);
     expect(await puntosDe(c)).toBe(1000 - 300 - 200 + 95);
+
+    // La marca interna no se imprime en el ticket.
+    const impresas = res.body.datos.datos_impresion.caja.pedido.detalles;
+    expect(impresas.some((d) => (d.nota || '').includes('[regalo-ajuste]'))).toBe(false);
+    expect(impresas.find((d) => d.id === carneCobrada.id).nota).toBeNull();
+    // puntos_regalo viaja en el pedido (detalle y ticket, spec §5.9).
+    expect(res.body.datos.puntos_regalo).toBe(200);
+    expect(res.body.datos.datos_impresion.caja.pedido.puntos_regalo).toBe(200);
+  });
+
+  it('subió de puntos y el nivel más alto no incluye el regalo aplicado: se mantiene el nivel del regalo', async () => {
+    // Temporalmente el nivel 1000 regala solo Carne.
+    const tortaDe1000 = await CumpleNivelProducto.findOne({ where: { nivel_id: n1000.id, producto_id: torta.id } });
+    await tortaDe1000.destroy();
+    try {
+      const c = await nuevoCliente(200);
+      const p = await pedidoConRegalo(c); // nivel 200: Torta ×1
+      const lineasAntes = (await lineas(p.id)).filter((l) => l.es_regalo);
+      expect(lineasAntes).toHaveLength(1);
+      expect(lineasAntes[0].producto_id).toBe(torta.id);
+      await Cliente.update({ puntos: 1200 }, { where: { id: c.id } });
+
+      const aj = await request(app).get(`/api/v1/ventas/${p.id}/regalo-cumple/ajuste`).set(auth());
+      expect(aj.status).toBe(200);
+      expect(aj.body.datos.ajuste).toEqual([]);
+      expect(aj.body.datos.total).toBe(50);
+
+      const res = await cobrar(p, { monto_recibido: 50, total_esperado: 50 });
+      expect(res.status).toBe(200);
+      const ped = await Pedido.findByPk(p.id);
+      expect(Number(ped.total)).toBe(50);
+      expect(ped.puntos_regalo).toBe(200);
+      const regalo = (await lineas(p.id)).filter((l) => l.es_regalo);
+      expect(regalo).toHaveLength(1);
+      expect(Number(regalo[0].precio)).toBe(0);
+      expect((await CumpleRegaloCanjeado.findOne({ where: { cliente_id: c.id, anio_cumple: anio } })).nivel_id).toBe(n200.id);
+      expect(await puntosDe(c)).toBe(1200 - 200 + 50);
+    } finally {
+      await CumpleNivelProducto.create({ nivel_id: n1000.id, producto_id: torta.id, cantidad: 2 });
+    }
   });
 
   it('sin nivel (150 puntos al cobrar): todo se cobra, puntos_regalo = 0 y no hay canje', async () => {

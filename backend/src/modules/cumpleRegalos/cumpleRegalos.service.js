@@ -99,6 +99,7 @@ async function _validarProductos(productos, sucursal_id, transaction) {
     if (!Number.isInteger(l.cantidad) || l.cantidad < 1) throw err('La cantidad de cada producto debe ser un entero mayor o igual a 1', 400);
   }
   const ids = [...new Set(lineas.map((l) => l.producto_id))];
+  if (ids.length !== lineas.length) throw err('Un producto no puede repetirse en el mismo nivel', 400);
   const encontrados = await Producto.count({ where: { id: ids, sucursal_id }, transaction });
   if (encontrados !== ids.length) throw err('Todos los productos deben pertenecer a la sucursal del nivel', 400);
   return lineas;

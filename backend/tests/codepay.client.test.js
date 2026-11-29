@@ -6,7 +6,7 @@ process.env.CODEPAY_NOTIFICATION_SECRET = 'whsec_test_x';
 
 const { createHmac } = require('crypto');
 const {
-  firmarToken, generarQr, consultarEstado, verificarFirmaWebhook,
+  firmarToken, generarQr, consultarEstado, verificarFirmaWebhook, TIMEOUT_GENERAR_QR_MS,
 } = require('../src/integrations/codepay/codepay.client');
 
 describe('codepayClient.firmarToken', () => {
@@ -48,6 +48,20 @@ describe('codepayClient.generarQr', () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: false, json: async () => ({}) });
     await expect(generarQr({ order_id: 'pedido_1_1', amount: 10, description: 'x', expires_at: new Date().toISOString() }))
       .rejects.toMatchObject({ status: 502 });
+  });
+
+  it('pasa un AbortSignal con timeout y lanza 502 si CodePay no responde a tiempo', async () => {
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout');
+    // fetch que solo termina cuando la señal aborta (como el fetch real).
+    global.fetch = jest.fn((url, opts) => new Promise((resolve, reject) => {
+      if (opts.signal.aborted) reject(opts.signal.reason);
+      opts.signal.addEventListener('abort', () => reject(opts.signal.reason));
+    }));
+    timeoutSpy.mockImplementation(() => AbortSignal.abort(new DOMException('timeout', 'TimeoutError')));
+    await expect(generarQr({ order_id: 'pedido_1_1', amount: 10, description: 'x', expires_at: new Date().toISOString() }))
+      .rejects.toMatchObject({ status: 502 });
+    expect(timeoutSpy).toHaveBeenCalledWith(TIMEOUT_GENERAR_QR_MS);
+    timeoutSpy.mockRestore();
   });
 
   it('lanza 502 si falla la red', async () => {

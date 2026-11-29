@@ -10,7 +10,7 @@ const app = require('../src/app');
 const codepayClientMock = require('../src/integrations/codepay/codepay.client');
 const {
   Sucursal, Categoria, Producto, Pedido, DetallePedido, Rol, Usuario, Cliente, Configuracion,
-  CumpleNivel, CumpleNivelProducto, CumpleRegaloCanjeado, Caja, SesionCaja, LibroCaja, PagoQr,
+  CumpleNivel, CumpleNivelProducto, CumpleRegaloCanjeado, Caja, SesionCaja, LibroCaja, PagoQr, Cupon, sequelize,
 } = require('../src/models');
 const { revertirPagosQrVencidos } = require('../src/modules/ventas/ventas.service');
 const { regaloDisponible } = require('../src/modules/cumpleRegalos/cumpleRegalos.service');
@@ -253,5 +253,95 @@ describe('Pago QR (CodePay) con regalo de cumpleaños', () => {
     expect(res.status).toBe(502);
     await esperarRestaurado(c, p, 1000);
     expect(await PagoQr.count({ where: { pedido_id: p.id } })).toBe(0);
+  });
+  it('cobro en efectivo mientras se genera el QR → 409 y el regalo reservado queda intacto', async () => {
+    const c = await nuevoCliente(1000);
+    const p = await pedidoConRegalo(c);
+    let soltarQr;
+    let avisarLlamado;
+    const llamado = new Promise((r) => { avisarLlamado = r; });
+    txSeq += 1;
+    const tx = `tx_cumple_${ts}_${txSeq}`;
+    codepayClientMock.generarQr.mockImplementationOnce(() => new Promise((resolve) => {
+      soltarQr = () => resolve({ qr_code: 'data:image/png;base64,abc', tx_id: tx, amount: 50, net_amount: 50, commission_amount: 0 });
+      avisarLlamado();
+    }));
+    const qr = cobrarQr(p).then((r) => r);
+    await llamado; // el regalo ya está reservado y CodePay "no responde"
+
+    const efectivo = await request(app).post(`/api/v1/ventas/${p.id}/cobrar`).set(auth())
+      .send({ metodo_pago: 'efectivo', monto_recibido: 200 });
+    expect(efectivo.status).toBe(409);
+    expect(efectivo.body.mensaje).toBe('Hay un cobro QR en curso para este pedido');
+
+    soltarQr();
+    expect((await qr).status).toBe(200);
+    const ped = await Pedido.findByPk(p.id);
+    expect(ped.estado).toBe('pendiente_pago');
+    expect(ped.puntos_regalo).toBe(1000);
+    expect(await puntosDe(c)).toBe(0);
+    expect(await CumpleRegaloCanjeado.count({ where: { cliente_id: c.id, pedido_id: p.id } })).toBe(1);
+  });
+
+  it('reserva de regalo abandonada (sin PagoQr pendiente y vieja): el cobro en efectivo la libera y cobra una sola vez', async () => {
+    const c = await nuevoCliente(1000);
+    const p = await pedidoConRegalo(c);
+    // Simula un intento de QR que reservó el regalo y se cayó sin deshacerlo:
+    // la reserva queda (puntos, canje, puntos_regalo) pero no hay PagoQr pendiente.
+    mockQr();
+    expect((await cobrarQr(p)).status).toBe(200);
+    await PagoQr.update({ estado: 'fallido' }, { where: { pedido_id: p.id } });
+    await sequelize.query("UPDATE pedidos SET estado = 'pendiente', metodo_pago = 'efectivo', qr_tipo = NULL WHERE id = ?", { replacements: [p.id] });
+    expect(await puntosDe(c)).toBe(0);
+    expect((await Pedido.findByPk(p.id)).puntos_regalo).toBe(1000);
+    // Reciente → todavía se considera en curso.
+    const reciente = await request(app).post(`/api/v1/ventas/${p.id}/cobrar`).set(auth())
+      .send({ metodo_pago: 'efectivo', monto_recibido: 50 });
+    expect(reciente.status).toBe(409);
+
+    await sequelize.query('UPDATE pedidos SET actualizado_en = DATE_SUB(NOW(), INTERVAL 10 MINUTE) WHERE id = ?', { replacements: [p.id] });
+    const res = await request(app).post(`/api/v1/ventas/${p.id}/cobrar`).set(auth())
+      .send({ metodo_pago: 'efectivo', monto_recibido: 50, total_esperado: 50 });
+    expect(res.status).toBe(200);
+    const ped = await Pedido.findByPk(p.id);
+    expect(ped.estado).toBe('completado');
+    expect(ped.puntos_regalo).toBe(1000);
+    expect(Number(ped.total)).toBe(50);
+    // 1000 − 1000 (regalo, una sola vez) + 50 ganados
+    expect(await puntosDe(c)).toBe(50);
+    expect(await CumpleRegaloCanjeado.count({ where: { cliente_id: c.id } })).toBe(1);
+    expect((await lineas(p.id)).filter((l) => l.es_regalo)).toHaveLength(2);
+  });
+
+  it('si falla un paso al deshacer las reservas (cupón), los demás igual se deshacen', async () => {
+    await setConfig('fidelidad_canje_qr', 'true');
+    const c = await nuevoCliente(1000);
+    const p = await pedidoConRegalo(c);
+    const cupon = await Cupon.create({ codigo: `CUMPLEQR${ts}`, tipo: 'fijo', valor: 5, usos_maximos: 10 });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let findSpy;
+    try {
+      codepayClientMock.generarQr.mockImplementationOnce(async () => {
+        // La próxima lectura del cupón es la de _devolverCuponReservado.
+        findSpy = jest.spyOn(Cupon, 'findByPk').mockRejectedValueOnce(new Error('cupón caído'));
+        throw Object.assign(new Error('CodePay caído'), { status: 502 });
+      });
+      const res = await cobrarQr(p, { puntos_canjear: 300, cupon_codigo: cupon.codigo });
+      expect(res.status).toBe(502);
+      expect(findSpy).toHaveBeenCalled();
+      expect(errorSpy.mock.calls.some((args) => String(args[0]).includes('(cupón)'))).toBe(true);
+      // El regalo y los puntos canjeados volvieron aunque el cupón falló.
+      const ped = await Pedido.findByPk(p.id);
+      expect(ped.puntos_regalo).toBe(0);
+      expect(ped.puntos_canjeados).toBe(0);
+      expect(await puntosDe(c)).toBe(1000);
+      expect(await CumpleRegaloCanjeado.count({ where: { cliente_id: c.id } })).toBe(0);
+      expect((await lineas(p.id)).filter((l) => l.es_regalo)).toHaveLength(2);
+    } finally {
+      if (findSpy) findSpy.mockRestore();
+      errorSpy.mockRestore();
+      await Pedido.update({ cupon_id: null, descuento_cupon: 0 }, { where: { id: p.id } });
+      await Cupon.destroy({ where: { id: cupon.id } });
+    }
   });
 });

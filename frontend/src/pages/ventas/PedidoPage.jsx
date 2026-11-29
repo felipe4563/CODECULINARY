@@ -552,6 +552,12 @@ export default function PedidoPage() {
                   Bs {total.toFixed(2)}
                 </span>
               </div>
+              {Number(pedido.puntos_regalo) > 0 && (
+                <div className="px-4 pb-2 -mt-1 flex items-center justify-between bg-gray-50 dark:bg-gray-700/40 text-xs font-medium text-pink-700 dark:text-pink-300">
+                  <span>Regalo de cumpleaños</span>
+                  <span>−{pedido.puntos_regalo} pts</span>
+                </div>
+              )}
 
               {/* Banner listo para servir */}
               {esListo && (

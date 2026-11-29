@@ -1,5 +1,9 @@
 const { createHmac, timingSafeEqual } = require('crypto');
 
+// Tope para generar el QR: si CodePay no responde, el cobro falla (502) y
+// iniciarPagoQr deshace lo reservado, en vez de dejar el pedido colgado.
+const TIMEOUT_GENERAR_QR_MS = 20000;
+
 function _credenciales() {
   const sandbox = process.env.CODEPAY_SANDBOX === 'true';
   return {
@@ -28,6 +32,7 @@ async function generarQr({ order_id, amount, description, expires_at, currency =
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token, pk: publicKey }),
+      signal: AbortSignal.timeout(TIMEOUT_GENERAR_QR_MS),
     });
   } catch {
     throw Object.assign(new Error('No se pudo generar el QR, intenta de nuevo o cobra en efectivo'), { status: 502 });
@@ -36,7 +41,12 @@ async function generarQr({ order_id, amount, description, expires_at, currency =
   if (!res.ok) {
     throw Object.assign(new Error('No se pudo generar el QR, intenta de nuevo o cobra en efectivo'), { status: 502 });
   }
-  return res.json();
+  try {
+    // El timeout también corta la lectura del cuerpo.
+    return await res.json();
+  } catch {
+    throw Object.assign(new Error('No se pudo generar el QR, intenta de nuevo o cobra en efectivo'), { status: 502 });
+  }
 }
 
 async function consultarEstado(tx_id) {
@@ -82,4 +92,4 @@ function verificarFirmaWebhook(rawBody, signatureHeader) {
   return timingSafeEqual(recibida, calculada);
 }
 
-module.exports = { firmarToken, generarQr, consultarEstado, verificarFirmaWebhook };
+module.exports = { TIMEOUT_GENERAR_QR_MS, firmarToken, generarQr, consultarEstado, verificarFirmaWebhook };

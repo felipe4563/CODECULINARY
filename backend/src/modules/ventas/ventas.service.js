@@ -155,6 +155,29 @@ function _errorAjusteRegalo(ajuste, total) {
   );
 }
 
+// Un regalo reservado por iniciarPagoQr (pedido.puntos_regalo > 0) sin
+// PagoQr 'pendiente' es un intento de QR todavía generándose... o uno que se
+// cayó a mitad (proceso reiniciado) y nunca se deshizo. Pasado este tiempo
+// sin cambios en el pedido se da por abandonado y se libera.
+const MINUTOS_RESERVA_REGALO_ABANDONADA = 5;
+
+// Corre con el pedido ya bloqueado (FOR UPDATE). Si el pedido tiene el regalo
+// reservado por un cobro QR en curso, rechaza: cobrarlo por otro medio
+// pisaría puntos_regalo y esos puntos se perderían (o el regalo saldría dos
+// veces). Si la reserva quedó abandonada, la devuelve (revertirRegalo) en la
+// misma transacción. Devuelve true si revirtió algo.
+async function _liberarRegaloQrAbandonado(pedido, transaction) {
+  if (!(Number(pedido.puntos_regalo) > 0)) return false;
+  const qrPendiente = await PagoQr.count({ where: { pedido_id: pedido.id, estado: 'pendiente' }, transaction });
+  const limite = Date.now() - MINUTOS_RESERVA_REGALO_ABANDONADA * 60 * 1000;
+  const actualizado = pedido.actualizado_en ? new Date(pedido.actualizado_en).getTime() : 0;
+  if (qrPendiente || actualizado > limite) {
+    throw Object.assign(new Error('Hay un cobro QR en curso para este pedido'), { status: 409 });
+  }
+  await revertirRegalo({ pedido, transaction });
+  return true;
+}
+
 async function _detallesActuales(pedido_id, transaction) {
   const filas = await DetallePedido.findAll({ where: { pedido_id }, order: [['id', 'ASC']], transaction });
   return filas.map((d) => ({ id: d.id, producto_id: d.producto_id, combo_id: d.combo_id, cantidad: d.cantidad, precio: parseFloat(d.precio) }));
@@ -611,6 +634,8 @@ function _jsonParaImpresion(pedido) {
   const json = pedido.toJSON();
   for (const d of json.detalles || []) {
     if (d.es_regalo && d.producto) d.producto.nombre = `${d.producto.nombre} (REGALO)`;
+    // La marca interna de líneas de regalo pasadas a cobro no va al ticket.
+    if (d.nota && d.nota.includes(NOTA_AJUSTE)) d.nota = d.nota.replace(NOTA_AJUSTE, '').trim() || null;
   }
   return json;
 }
@@ -702,10 +727,20 @@ async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjea
   // anota acá; si algo falla antes de que el QR quede registrado, se deshace
   // en orden inverso con las mismas funciones que usa _revertirPagoQr.
   const reservas = { regalo: false, puntos: 0, cupon: null };
+  // Cada paso va por separado: si uno falla, los demás igual se intentan
+  // (un cupón que no se pudo devolver no debe dejar el regalo reservado).
   const deshacerReservas = async () => {
-    if (reservas.cupon) await _devolverCuponReservado(pedido, reservas.cupon.id);
-    if (reservas.puntos > 0) await _devolverPuntosCanjeados(pedido, reservas.puntos);
-    if (reservas.regalo) await _devolverRegaloReservado(pedido);
+    const pasos = [];
+    if (reservas.cupon) pasos.push(['cupón', () => _devolverCuponReservado(pedido, reservas.cupon.id)]);
+    if (reservas.puntos > 0) pasos.push(['puntos', () => _devolverPuntosCanjeados(pedido, reservas.puntos)]);
+    if (reservas.regalo) pasos.push(['regalo', () => _devolverRegaloReservado(pedido)]);
+    for (const [nombre, deshacer] of pasos) {
+      try {
+        await deshacer();
+      } catch (e) {
+        console.error(`[pago-qr] No se pudo devolver la reserva (${nombre}) del pedido ${pedido.id}:`, e);
+      }
+    }
   };
 
   try {
@@ -734,7 +769,7 @@ async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjea
         });
         if (regalo.puntosRegalo > 0) {
           const cliente = await Cliente.findByPk(bloqueado.cliente_id, { transaction: t, lock: t.LOCK.UPDATE });
-          if (!cliente || regalo.puntosRegalo + puntosCanje > Number(cliente.puntos)) {
+          if (!cliente || regalo.puntosRegalo + (Number(puntosCanje) || 0) > Number(cliente.puntos)) {
             throw Object.assign(new Error('El cliente no tiene suficientes puntos'), { status: 400 });
           }
           await cliente.update({ puntos: cliente.puntos - regalo.puntosRegalo }, { transaction: t });
@@ -824,7 +859,9 @@ async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjea
 async function _devolverRegaloReservado(pedido) {
   await sequelize.transaction(async (t) => {
     const bloqueado = await Pedido.findByPk(pedido.id, { transaction: t, lock: t.LOCK.UPDATE });
-    if (bloqueado) await revertirRegalo({ pedido: bloqueado, transaction: t });
+    // Si mientras tanto el pedido se cobró por otro medio, el regalo ya es de
+    // esa venta: no se toca.
+    if (bloqueado && ['pendiente', 'listo'].includes(bloqueado.estado)) await revertirRegalo({ pedido: bloqueado, transaction: t });
   });
 }
 
@@ -856,18 +893,19 @@ async function _revertirPagoQr(pagoQrInicial, nuevoEstado) {
     if (!pagoQr || pagoQr.estado !== 'pendiente') return; // ya resuelto por otra llamada concurrente
     await pagoQr.update({ estado: nuevoEstado }, { transaction: t });
 
+    // Orden de locks: pedido → cliente → cupón (el mismo que _finalizarVenta).
     const pedido = await Pedido.findByPk(pagoQr.pedido_id, { transaction: t, lock: t.LOCK.UPDATE });
     if (pedido && pedido.puntos_canjeados > 0) {
       const cliente = await Cliente.findByPk(pedido.cliente_id, { transaction: t, lock: t.LOCK.UPDATE });
       if (cliente) await cliente.update({ puntos: cliente.puntos + pedido.puntos_canjeados }, { transaction: t });
     }
+    // Regalo de cumpleaños reservado al generar el QR: vuelven los puntos, se
+    // libera el canje del año y las líneas ajustadas vuelven a ser regalo.
+    if (pedido) await revertirRegalo({ pedido, transaction: t });
     if (pedido && pedido.cupon_id) {
       const cupon = await Cupon.findByPk(pedido.cupon_id, { transaction: t, lock: t.LOCK.UPDATE });
       if (cupon) await cupon.update({ usos_actuales: Math.max(0, cupon.usos_actuales - 1) }, { transaction: t });
     }
-    // Regalo de cumpleaños reservado al generar el QR: vuelven los puntos, se
-    // libera el canje del año y las líneas ajustadas vuelven a ser regalo.
-    if (pedido) await revertirRegalo({ pedido, transaction: t });
     // Un pedido de autoservicio NO puede volver a su estado_previo: ese
     // estado es 'pendiente', que es una cola de cocina real (ver
     // listarCocina). Un pago abandonado/vencido se convertiría en un ticket
@@ -1239,26 +1277,20 @@ async function agregarItem(pedido_id, { producto_id, combo_id, cantidad = 1, not
 
 const MSG_LINEA_REGALO = 'Las líneas de regalo solo se quitan con "Quitar regalo"';
 
-async function _pedidoEditableRegalo(pedido_id, alcance) {
-  const pedido = await Pedido.findByPk(pedido_id);
-  if (!pedido) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
-  _verificarAlcance(pedido, alcance);
-  if (!['pendiente', 'listo'].includes(pedido.estado)) {
-    throw Object.assign(new Error('El pedido no admite cambios'), { status: 409 });
-  }
-  return pedido;
-}
-
 async function asignarCliente(pedido_id, cliente_id, alcance) {
-  const pedido = await _pedidoEditableRegalo(pedido_id, alcance);
   const cliente = await Cliente.findByPk(cliente_id);
   if (!cliente) throw Object.assign(new Error('Cliente no encontrado'), { status: 404 });
-  if (pedido.cliente_id === cliente.id) return obtener(pedido_id);
 
-  await sequelize.transaction(async (transaction) => {
+  // Igual que aplicar/quitar el regalo: el estado se comprueba con el pedido
+  // bloqueado, así un cobro en paralelo no ve las líneas de regalo a medias.
+  const cambiado = await sequelize.transaction(async (transaction) => {
+    const pedido = await _bloquearPedidoEditable(pedido_id, alcance, transaction);
+    if (pedido.cliente_id === cliente.id) return false;
     await DetallePedido.destroy({ where: { pedido_id, es_regalo: 1 }, transaction });
     await pedido.update({ cliente_id: cliente.id }, { transaction });
+    return true;
   });
+  if (!cambiado) return obtener(pedido_id);
   await _recalcularTotal(pedido_id);
   emitir('restaurante:actualizar', { tipo: 'pedido_items' });
   return obtener(pedido_id);
@@ -1371,6 +1403,16 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
     await pedido.update({ cliente_id });
   }
 
+  // Regalo reservado por un cobro QR: en curso → 409; abandonado → se libera
+  // antes de calcular el ajuste, así la consulta previa ya ve el regalo libre.
+  if (Number(pedido.puntos_regalo) > 0) {
+    const liberado = await sequelize.transaction(async (t) => {
+      const bloqueado = await Pedido.findByPk(pedido_id, { transaction: t, lock: t.LOCK.UPDATE });
+      return bloqueado ? _liberarRegaloQrAbandonado(bloqueado, t) : false;
+    });
+    if (liberado) await pedido.reload({ include: INCLUDE_PEDIDO_COMPLETO });
+  }
+
   // Mismo criterio que crearCompleta: con QR propio el cajero ya confirmó el
   // comprobante, así que se cobra directo; con CodePay se genera el QR.
   const qrManual = metodo_pago === 'qr' && await _qrPosManual();
@@ -1405,7 +1447,7 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
     return { pedido: await obtener(pedido_id), pago_qr };
   }
 
-  const detalles = pedido.detalles.map((d) => ({ id: d.id, producto_id: d.producto_id, combo_id: d.combo_id, cantidad: d.cantidad, precio: parseFloat(d.precio) }));
+  let detalles = pedido.detalles.map((d) => ({ id: d.id, producto_id: d.producto_id, combo_id: d.combo_id, cantidad: d.cantidad, precio: parseFloat(d.precio) }));
   // El pedido se bloquea antes que el cliente (mismo orden que la
   // confirmación del QR), así dos cobros del mismo pedido no se pisan.
   const montoNetoFinal = await sequelize.transaction(async (t) => {
@@ -1413,6 +1455,8 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
     if (!bloqueado || !['pendiente', 'listo'].includes(bloqueado.estado)) {
       throw Object.assign(new Error('El pedido no puede cobrarse'), { status: 409 });
     }
+    // Un cobro QR pudo reservar el regalo después de la comprobación de arriba.
+    if (await _liberarRegaloQrAbandonado(bloqueado, t)) detalles = await _detallesActuales(pedido_id, t);
     return _finalizarVenta({
       pedido: bloqueado, detalles, metodo_pago, monto_recibido, descuento, propina, usuario_id, puntos_canjear, cupon_codigo, qrManual,
       // Con total_esperado (o QR propio, cuyo comprobante es por un monto

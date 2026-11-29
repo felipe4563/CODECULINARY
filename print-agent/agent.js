@@ -839,6 +839,7 @@ function buildCaja(data, cols) {
   var descuentoCupon  = parseFloat(pedido.descuento_cupon || 0);
   var puntosGanados   = pedido.puntos_ganados || 0;
   var puntosCanjeados = pedido.puntos_canjeados || 0;
+  var puntosRegalo    = Number(pedido.puntos_regalo) || 0;
   // El descuento en Bs por canje de puntos no se guarda como columna propia:
   // se despeja de la misma fórmula que usa _finalizarVenta para el total neto.
   var descuentoPuntos = Math.max(0, subtotalLineas - descuento - descuentoCupon + propina - total);
@@ -936,8 +937,9 @@ function buildCaja(data, cols) {
   t.rule('-');
 
   // ── Cliente / puntos de fidelidad ────────────────────────────────────────
-  if (pedido.cliente && (puntosGanados > 0 || pedido.cliente.puntos != null)) {
+  if (pedido.cliente && (puntosGanados > 0 || puntosRegalo > 0 || pedido.cliente.puntos != null)) {
     if (pedido.cliente.numero_documento || pedido.cliente.nombre) t.left().line('Cliente: ' + (pedido.cliente.numero_documento || pedido.cliente.nombre));
+    if (puntosRegalo > 0) t.left().line('Regalo de cumpleaños (-' + puntosRegalo + ' pts)');
     if (puntosGanados > 0) t.left().line('+ ' + puntosGanados + ' puntos ganados');
     if (pedido.cliente.puntos != null) t.left().bold(true).line('Saldo de puntos: ' + pedido.cliente.puntos).bold(false);
     t.rule('-');

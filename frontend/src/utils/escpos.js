@@ -127,6 +127,7 @@ function buildCaja(data, logo) {
   const descuentoCupon = parseFloat(pedido.descuento_cupon || 0);
   const puntosGanados = pedido.puntos_ganados || 0;
   const puntosCanjeados = pedido.puntos_canjeados || 0;
+  const puntosRegalo = Number(pedido.puntos_regalo) || 0;
   const descuentoPuntos = Math.max(0, subtotalLineas - descuento - descuentoCupon + propina - total);
   const hayAjustes = descuento > 0 || descuentoCupon > 0 || descuentoPuntos > 0 || propina > 0;
 
@@ -212,8 +213,9 @@ function buildCaja(data, logo) {
   t.left().line('Pago: ' + (METODO_PAGO_LABEL[metodo_pago] || 'Efectivo'));
   t.rule('-');
 
-  if (pedido.cliente && (puntosGanados > 0 || pedido.cliente.puntos != null)) {
+  if (pedido.cliente && (puntosGanados > 0 || puntosRegalo > 0 || pedido.cliente.puntos != null)) {
     if (pedido.cliente.numero_documento || pedido.cliente.nombre) t.left().line('Cliente: ' + (pedido.cliente.numero_documento || pedido.cliente.nombre));
+    if (puntosRegalo > 0) t.left().line('Regalo de cumpleaños (-' + puntosRegalo + ' pts)');
     if (puntosGanados > 0) t.left().line('+ ' + puntosGanados + ' puntos ganados');
     if (pedido.cliente.puntos != null) t.left().bold(true).line('Saldo puntos: ' + pedido.cliente.puntos).bold(false);
     t.rule('-');

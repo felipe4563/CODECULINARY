@@ -57,6 +57,8 @@ export function imprimirTicketVenta(pedido, pago, config = {}, numeroOrdenDiario
   const descuentoCupon = parseFloat(pedido.descuento_cupon || 0);
   const puntosGanados = pedido.puntos_ganados || 0;
   const puntosCanjeados = pedido.puntos_canjeados || 0;
+  // Regalo de cumpleaños (spec §5.9): puntos descontados, no Bs.
+  const puntosRegalo = Number(pedido.puntos_regalo) || 0;
   // El descuento en Bs por canje de puntos no se guarda como columna propia:
   // se despeja de la misma fórmula que usa _finalizarVenta para el total neto.
   const descuentoPuntos = Math.max(0, subtotalLineas - descuento - descuentoCupon + propina - total);
@@ -304,9 +306,10 @@ ${['', ''].map((_, i) => `
 
   <div class="info-row"><span class="info-label">Forma de pago</span><span class="info-valor">${metodoPagoLabel}</span></div>
 
-  ${pedido.cliente && (puntosGanados > 0 || pedido.cliente.puntos != null) ? `
+  ${pedido.cliente && (puntosGanados > 0 || puntosRegalo > 0 || pedido.cliente.puntos != null) ? `
   <div class="puntos-bloque">
     ${(pedido.cliente.numero_documento || pedido.cliente.nombre) ? `<div>Cliente: <b>${pedido.cliente.numero_documento ?? pedido.cliente.nombre}</b></div>` : ''}
+    ${puntosRegalo > 0 ? `<div>Regalo de cumpleaños (−${puntosRegalo} pts)</div>` : ''}
     ${puntosGanados > 0 ? `<div>+ ${puntosGanados} puntos ganados</div>` : ''}
     ${pedido.cliente.puntos != null ? `<div>Saldo de puntos: <b>${pedido.cliente.puntos}</b></div>` : ''}
   </div>` : ''}

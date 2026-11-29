@@ -49,4 +49,27 @@ function ajustarLineas(lineasRegalo, nivel) {
   });
 }
 
-module.exports = { ventanaCumple, elegirNivel, ajustarLineas };
+// Nivel al cobrar un pedido que ya tiene líneas de regalo. Si el cliente
+// subió de puntos, el nivel más alto puede no incluir lo que ya se sirvió
+// gratis: en vez de cobrarlo, se mantiene un nivel alcanzable que cubra TODAS
+// las líneas de regalo — primero el que regala exactamente esas líneas (el
+// que se aplicó), si no el más alto que las cubra. Solo si ninguno alcanzable
+// las cubre se usa elegirNivel (bajar de nivel / cobrar, spec §5.5).
+function elegirNivelParaLineas(niveles, puntosDisponibles, lineasRegalo) {
+  const pedidas = new Map();
+  for (const l of lineasRegalo || []) pedidas.set(l.producto_id, (pedidas.get(l.producto_id) || 0) + Number(l.cantidad));
+  let exacto = null;
+  let cubre = null;
+  for (const n of niveles || []) {
+    if (!n.activo || Number(n.puntos_meta) > puntosDisponibles) continue;
+    if (!ajustarLineas(lineasRegalo, n).every((r) => r.cantidadCobrar === 0)) continue;
+    const regala = new Map();
+    for (const p of n.productos || []) regala.set(p.producto_id, (regala.get(p.producto_id) || 0) + Number(p.cantidad));
+    const igual = regala.size === pedidas.size && [...pedidas].every(([id, c]) => regala.get(id) === c);
+    if (igual && (!exacto || Number(n.puntos_meta) > Number(exacto.puntos_meta))) exacto = n;
+    if (!cubre || Number(n.puntos_meta) > Number(cubre.puntos_meta)) cubre = n;
+  }
+  return exacto || cubre || elegirNivel(niveles, puntosDisponibles);
+}
+
+module.exports = { ventanaCumple, elegirNivel, ajustarLineas, elegirNivelParaLineas };
