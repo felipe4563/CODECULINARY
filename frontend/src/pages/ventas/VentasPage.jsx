@@ -675,9 +675,13 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
   // Regalo de cumpleaños (spec §5.4): las líneas de regalo no entran al
   // carrito editable; solo se muestran acá y se pide con aplicar_regalo_cumple.
   // Si deja de estar disponible (p. ej. subió el canje), se desmarca solo.
-  const regalo = useRegaloDisponible(clienteFidelidad?.id, puedeCanjearPuntos ? puntosCanjear : 0);
-  if (aplicarRegalo && regalo && !regalo.disponible) setAplicarRegalo(false);
-  const regaloActivo = aplicarRegalo && regalo?.disponible === true;
+  // Mientras la respuesta no corresponde a los puntos actuales (pendiente),
+  // no se muestran las líneas de regalo ni se deja confirmar el cobro: la
+  // respuesta anterior podía tener otro nivel.
+  const { regalo, pendiente: regaloPendiente } = useRegaloDisponible(clienteFidelidad?.id, puedeCanjearPuntos ? puntosCanjear : 0);
+  if (aplicarRegalo && !regaloPendiente && regalo && !regalo.disponible) setAplicarRegalo(false);
+  const regaloActivo = aplicarRegalo && !regaloPendiente && regalo?.disponible === true;
+  const esperandoRegalo = aplicarRegalo && regaloPendiente;
 
   const descuentoCupon = cuponAplicado?.descuento ?? 0;
   const totalFinal = Math.max(0, total - (puedeCanjearPuntos ? descuentoPuntos : 0) - descuentoCupon);
@@ -722,6 +726,7 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
 
   const confirmarCobro = () => {
     setError(null);
+    if (esperandoRegalo) return;
     if (metodo === 'qr' && qrPos.manual) setVerQrPropio(true);
     else iniciar.mutate();
   };
@@ -819,8 +824,8 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
 
         {clienteFidelidad?.id && (
           <AvisoRegaloCumple
-            disponible={regalo}
-            aplicado={regaloActivo}
+            disponible={regaloPendiente ? null : regalo}
+            aplicado={aplicarRegalo}
             onAplicar={() => setAplicarRegalo(true)}
             onQuitar={() => setAplicarRegalo(false)}
           />
@@ -894,10 +899,10 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
           </button>
           <button
             onClick={confirmarCobro}
-            disabled={iniciar.isPending}
+            disabled={iniciar.isPending || esperandoRegalo}
             className="px-5 py-2 rounded-xl text-sm bg-primary hover:bg-primary/90 text-primary-foreground font-semibold transition-colors disabled:opacity-60"
           >
-            {iniciar.isPending ? 'Procesando...' : metodo === 'qr' && qrPos.manual ? 'Mostrar QR' : 'Confirmar cobro'}
+            {iniciar.isPending ? 'Procesando...' : esperandoRegalo ? 'Calculando...' : metodo === 'qr' && qrPos.manual ? 'Mostrar QR' : 'Confirmar cobro'}
           </button>
         </div>
       </div>

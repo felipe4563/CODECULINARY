@@ -675,7 +675,7 @@ function ModalCobrar({ total: totalPedido, pedidoId, detalles, clientePedido, on
   const puntosEfectivos = puedeCanjearPuntos ? puntosCanjear : 0;
   const { ajuste, pendiente: ajustePendiente } = useAjusteRegaloCumple(pedidoId, puntosEfectivos, { enabled: conRegalo });
   // Nivel que el cliente alcanza sin canje (el aplicado en la mesa), para el texto del aviso.
-  const regaloSinCanje = useRegaloDisponible(clientePedido?.id, 0, { enabled: conRegalo && (ajuste?.ajuste?.length ?? 0) > 0 });
+  const { regalo: regaloSinCanje } = useRegaloDisponible(clientePedido?.id, 0, { enabled: conRegalo && (ajuste?.ajuste?.length ?? 0) > 0 });
   const total = conRegalo && ajuste ? parseFloat(ajuste.total) : totalPedido;
 
   // El backend no pisa el cliente ya asignado al cobrar: si se elige otro, se
@@ -690,7 +690,12 @@ function ModalCobrar({ total: totalPedido, pedidoId, detalles, clientePedido, on
   });
   const cambiarCliente = (c) => {
     setClienteFidelidad(c);
-    if (c && clientePedido && c.id !== clientePedido.id) reasignar.mutate(c);
+    if (c && clientePedido && c.id !== clientePedido.id) {
+      // El canje elegido era del cliente anterior.
+      setPuntosCanjear(0);
+      setDescuentoPuntos(0);
+      reasignar.mutate(c);
+    }
   };
 
   const descuentoCupon = cuponAplicado?.descuento ?? 0;
@@ -711,6 +716,7 @@ function ModalCobrar({ total: totalPedido, pedidoId, detalles, clientePedido, on
     }),
     onSuccess: (resultado) => {
       setVerQrPropio(false);
+      if (conRegalo) qc.invalidateQueries({ queryKey: ['cumple-regalo-disponible'] });
       if (resultado.pago_qr) {
         setPagoQr(resultado.pago_qr);
       } else {
@@ -841,6 +847,7 @@ function ModalCobrar({ total: totalPedido, pedidoId, detalles, clientePedido, on
           puntosCanjear={puntosCanjear}
           onCambiarPuntos={(puntos, descuento) => { setPuntosCanjear(puntos); setDescuentoPuntos(descuento); }}
           metodoPago={metodo}
+          soloCambiar={!!clientePedido}
         />
 
         <CuponInput

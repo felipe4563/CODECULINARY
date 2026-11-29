@@ -19,12 +19,15 @@ function puntosValidos(p) {
   return Number.isInteger(n) && n >= 0;
 }
 
-// Regalo de cumpleaños disponible para un cliente (spec §5.4). Mientras no hay
-// cliente o los puntos no son un entero válido, no consulta y devuelve null.
+// Regalo de cumpleaños disponible para un cliente (spec §5.4). Devuelve
+// `{ regalo, pendiente }`: `regalo` es null mientras no hay cliente o los
+// puntos no son un entero válido; `pendiente` es true mientras la respuesta
+// todavía no corresponde a los puntos actuales (debounce o petición en curso,
+// en la que `regalo` puede ser la de los puntos anteriores).
 export function useRegaloDisponible(clienteId, puntosCanjear = 0, { enabled = true } = {}) {
   const puntos = useDebounced(puntosCanjear);
   const activo = enabled && !!clienteId && puntosValidos(puntos);
-  const { data } = useQuery({
+  const query = useQuery({
     queryKey: ['cumple-regalo-disponible', clienteId, Number(puntos)],
     queryFn: () => regaloDisponible(clienteId, Number(puntos)),
     enabled: activo,
@@ -33,7 +36,10 @@ export function useRegaloDisponible(clienteId, puntosCanjear = 0, { enabled = tr
     // carga (sin parpadeo); al cambiar de cliente, no.
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey?.[1] === clienteId ? prev : undefined),
   });
-  return activo ? data ?? null : null;
+  return {
+    regalo: activo ? query.data ?? null : null,
+    pendiente: activo && (Number(puntos) !== Number(puntosCanjear) || query.isFetching),
+  };
 }
 
 // Ajuste del regalo al cobrar un pedido con líneas de regalo (spec §5.5):

@@ -20,7 +20,7 @@ export default function ClientePedido({ pedidoId, pedido, puedeAsignar, puedeReg
   const [error, setError] = useState(null);
 
   const conRegalo = tieneLineasRegalo(pedido.detalles);
-  const regalo = useRegaloDisponible(pedido.cliente_id, 0, { enabled: puedeRegalo });
+  const { regalo } = useRegaloDisponible(pedido.cliente_id, 0, { enabled: puedeRegalo });
 
   const refrescar = () => {
     qc.invalidateQueries({ queryKey: ['venta', pedidoId] });

@@ -200,10 +200,15 @@ function FormNuevoCliente({ onCancelar, onCreado }) {
 // (puntos) como para el sistema de cumpleaños, que es independiente de si el
 // programa de fidelidad está activado. El bloque de canje de puntos sí queda
 // condicionado a fidelidad, más abajo.
-export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanjear, onCambiarPuntos, metodoPago = 'efectivo' }) {
+//
+// `soloCambiar`: el cliente ya está asignado al pedido en el backend y no se
+// puede desasignar (pedido de mesa). En vez de la X que lo quita, se muestra
+// "Cambiar", que abre la búsqueda sin soltar al cliente actual.
+export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanjear, onCambiarPuntos, metodoPago = 'efectivo', soloCambiar = false }) {
   const [busqueda, setBusqueda] = useState('');
   const [buscando, setBuscando] = useState(false);
   const [creando, setCreando] = useState(false);
+  const [cambiando, setCambiando] = useState(false);
   const qc = useQueryClient();
 
   const { data: config = {} } = useQuery({ queryKey: ['configuracion'], queryFn: getConfiguracion, staleTime: 60_000 });
@@ -219,7 +224,7 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
     enabled: buscando && busqueda.trim().length >= 2,
   });
 
-  if (!cliente) {
+  if (!cliente || cambiando) {
     if (creando) {
       return (
         <FormNuevoCliente
@@ -228,6 +233,7 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
             qc.invalidateQueries({ queryKey: ['clientes-buscar'] });
             onCambiarCliente(nuevoCliente);
             setCreando(false);
+            setCambiando(false);
           }}
         />
       );
@@ -265,7 +271,7 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
               <button
                 key={c.id}
                 type="button"
-                onClick={() => { onCambiarCliente(c); setBuscando(false); setBusqueda(''); }}
+                onClick={() => { onCambiarCliente(c); setBuscando(false); setBusqueda(''); setCambiando(false); }}
                 className="w-full text-left px-3 py-2 text-sm hover:bg-muted transition-colors flex items-center justify-between gap-2"
               >
                 <span className="truncate text-foreground">{c.nombre}</span>
@@ -273,6 +279,11 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
               </button>
             ))}
           </div>
+        )}
+        {cambiando && (
+          <button type="button" onClick={() => setCambiando(false)} className="text-xs text-muted-foreground hover:underline">
+            Mantener a {cliente.nombre}
+          </button>
         )}
       </div>
     );
@@ -288,13 +299,23 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
             <p className="text-xs text-muted-foreground">{cliente.puntos} puntos disponibles</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => { onCambiarCliente(null); onCambiarPuntos(0, 0); }}
-          className="p-1 rounded-lg text-muted-foreground hover:text-destructive transition-colors shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        {soloCambiar ? (
+          <button
+            type="button"
+            onClick={() => setCambiando(true)}
+            className="text-xs font-medium text-primary hover:underline shrink-0"
+          >
+            Cambiar
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => { onCambiarCliente(null); onCambiarPuntos(0, 0); }}
+            className="p-1 rounded-lg text-muted-foreground hover:text-destructive transition-colors shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
       {fidelidadActiva && cliente.puntos > 0 && valorPunto > 0 && (
         canjePermitido ? (
