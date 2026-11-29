@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw, CheckCircle2 } from 'lucide-react';
 import { getConfiguracion, actualizarConfiguracion } from '../../../api/configuracion';
 import { SettingsCard } from '../shared';
+import RegalosPorNivel from './RegalosPorNivel';
 
 export default function TabCumpleanos({ puedeEditar }) {
   const qc = useQueryClient();
@@ -22,6 +23,7 @@ export default function TabCumpleanos({ puedeEditar }) {
       cumple_tipo:              config.cumple_tipo ?? 'porcentaje',
       cumple_valor:             config.cumple_valor ?? '10',
       cumple_vigencia_dias:     config.cumple_vigencia_dias ?? '10',
+      cumple_regalo_activo:     config.cumple_regalo_activo === 'true',
     });
   }
 
@@ -45,6 +47,7 @@ export default function TabCumpleanos({ puedeEditar }) {
       cumple_tipo: form.cumple_tipo,
       cumple_valor: form.cumple_valor,
       cumple_vigencia_dias: form.cumple_vigencia_dias,
+      cumple_regalo_activo: form.cumple_regalo_activo ? 'true' : 'false',
     });
   }
 
@@ -61,6 +64,7 @@ export default function TabCumpleanos({ puedeEditar }) {
   const valor = parseFloat(form.cumple_valor) || 0;
 
   return (
+    <div className="space-y-6">
     <SettingsCard>
       <div className="space-y-5">
         <div className="flex items-center gap-3">
@@ -143,6 +147,23 @@ export default function TabCumpleanos({ puedeEditar }) {
           descuento, y le queda válido durante <strong className="text-foreground">{vigencia} día{vigencia === 1 ? '' : 's'}</strong> desde que se genera.
         </div>
 
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => puedeEditar && set('cumple_regalo_activo', !form.cumple_regalo_activo)}
+            disabled={!puedeEditar}
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:opacity-60 ${form.cumple_regalo_activo ? 'bg-emerald-500' : 'bg-muted'}`}
+          >
+            <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${form.cumple_regalo_activo ? 'translate-x-6' : 'translate-x-1'}`} />
+          </button>
+          <div>
+            <p className="text-sm font-semibold text-foreground">Regalo de cumpleaños por puntos activo</p>
+            <p className="text-xs text-muted-foreground">
+              Permite entregar un regalo según el nivel de puntos del cliente, definido en la sección de abajo.
+            </p>
+          </div>
+        </div>
+
         <p className="text-xs text-muted-foreground">
           El cliente necesita tener su fecha de nacimiento cargada en <span className="font-medium text-foreground">Clientes</span> para poder recibir el cupón.
         </p>
@@ -167,5 +188,7 @@ export default function TabCumpleanos({ puedeEditar }) {
         )}
       </div>
     </SettingsCard>
+    <RegalosPorNivel puedeEditar={puedeEditar} />
+    </div>
   );
 }
