@@ -54,6 +54,9 @@ const ComboProducto = require('./ComboProducto');
 const Promocion = require('./Promocion');
 const Cupon = require('./Cupon');
 const RuletaPremio = require('./RuletaPremio');
+const CumpleNivel = require('./CumpleNivel');
+const CumpleNivelProducto = require('./CumpleNivelProducto');
+const CumpleRegaloCanjeado = require('./CumpleRegaloCanjeado');
 const RuletaGiro = require('./RuletaGiro');
 const Insumo = require('./Insumo');
 const InsumoStockSucursal = require('./InsumoStockSucursal');
@@ -139,6 +142,16 @@ RuletaGiro.belongsTo(Cupon, { foreignKey: 'cupon_id', as: 'cupon' });
 RuletaGiro.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });
 RuletaPremio.belongsTo(Producto, { foreignKey: 'producto_id', as: 'producto' });
 RuletaPremio.belongsTo(Combo, { foreignKey: 'combo_id', as: 'combo' });
+
+// Regalo de cumpleaños por niveles
+CumpleNivel.belongsTo(Sucursal, { foreignKey: 'sucursal_id', as: 'sucursal' });
+CumpleNivel.hasMany(CumpleNivelProducto, { foreignKey: 'nivel_id', as: 'productos' });
+CumpleNivelProducto.belongsTo(CumpleNivel, { foreignKey: 'nivel_id', as: 'nivel' });
+CumpleNivelProducto.belongsTo(Producto, { foreignKey: 'producto_id', as: 'producto' });
+CumpleRegaloCanjeado.belongsTo(Cliente, { foreignKey: 'cliente_id', as: 'cliente' });
+CumpleRegaloCanjeado.belongsTo(CumpleNivel, { foreignKey: 'nivel_id', as: 'nivel' });
+CumpleRegaloCanjeado.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });
+CumpleRegaloCanjeado.belongsTo(Pedido, { foreignKey: 'pedido_id', as: 'pedido' });
 
 // SesionCaja
 SesionCaja.belongsTo(Usuario, { foreignKey: 'usuario_id', as: 'usuario' });
@@ -252,6 +265,7 @@ module.exports = {
   Combo, ComboProducto, Promocion,
   Cupon,
   RuletaPremio, RuletaGiro,
+  CumpleNivel, CumpleNivelProducto, CumpleRegaloCanjeado,
   Insumo, InsumoStockSucursal, InsumoMovimiento, RecetaInsumo, DetallePedidoOpcion, DetallePedidoComboOpcion,
   IntegracionApiKey,
   HorarioPersonal, MarcacionPersonal,

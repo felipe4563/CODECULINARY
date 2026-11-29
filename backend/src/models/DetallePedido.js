@@ -11,6 +11,7 @@ const DetallePedido = sequelize.define('DetallePedido', {
   precio: { type: DataTypes.DECIMAL(10,2), allowNull: false },
   nota: { type: DataTypes.STRING(255) },
   estado: { type: DataTypes.ENUM('pendiente','preparando','servido'), defaultValue: 'pendiente' },
+  es_regalo: { type: DataTypes.TINYINT(1), allowNull: false, defaultValue: 0 },
 }, {
   tableName: 'detalle_pedidos',
   createdAt: 'creado_en',

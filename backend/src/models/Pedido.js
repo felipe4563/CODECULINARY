@@ -27,6 +27,7 @@ const Pedido = sequelize.define('Pedido', {
   propina: { type: DataTypes.DECIMAL(10,2), defaultValue: 0 },
   puntos_ganados: { type: DataTypes.INTEGER, defaultValue: 0 },
   puntos_canjeados: { type: DataTypes.INTEGER, defaultValue: 0 },
+  puntos_regalo: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 0 },
   metodo_pago: { type: DataTypes.ENUM('efectivo','qr','app_externa'), defaultValue: 'efectivo' },
   qr_tipo: { type: DataTypes.ENUM('codepay','manual'), allowNull: true },
   qr_confirmado_por: { type: DataTypes.INTEGER.UNSIGNED, allowNull: true },
