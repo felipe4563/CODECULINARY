@@ -38,3 +38,16 @@ export const marcarEntregado = (pedido_id) =>
 
 export const crearVentaCompleta = (datos) =>
   api.post('/ventas/completa', datos).then((r) => r.data.datos);
+
+// Regalo de cumpleaños (pedido de mesa)
+export const asignarCliente = (pedido_id, cliente_id) =>
+  api.patch(`/ventas/${pedido_id}/cliente`, { cliente_id }).then((r) => r.data.datos);
+
+export const aplicarRegaloCumple = (pedido_id) =>
+  api.post(`/ventas/${pedido_id}/regalo-cumple`).then((r) => r.data.datos);
+
+export const quitarRegaloCumple = (pedido_id) =>
+  api.delete(`/ventas/${pedido_id}/regalo-cumple`).then((r) => r.data.datos);
+
+export const ajusteRegaloCumple = (pedido_id, puntos_canjear = 0) =>
+  api.get(`/ventas/${pedido_id}/regalo-cumple/ajuste`, { params: { puntos_canjear } }).then((r) => r.data.datos);

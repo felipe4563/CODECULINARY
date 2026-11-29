@@ -5,11 +5,13 @@ import {
   ArrowLeft, RefreshCw, Plus, Minus, Trash2, ShoppingCart,
   Package, CreditCard, XCircle, AlertCircle, CheckCircle2, ChefHat, Gift,
 } from 'lucide-react';
-import { getVenta, agregarItem, actualizarItem, eliminarItem, cobrarVenta, cancelarVenta, reimprimirVenta } from '../../api/ventas';
+import { getVenta, agregarItem, actualizarItem, eliminarItem, cobrarVenta, cancelarVenta, reimprimirVenta, asignarCliente } from '../../api/ventas';
 import { getProductos } from '../../api/productos';
 import { getCategorias } from '../../api/categorias';
 import { getCombosActivos } from '../../api/combos';
 import ClienteFidelidad from './components/ClienteFidelidad';
+import ClientePedido from './components/ClientePedido';
+import { useRegaloDisponible, useAjusteRegaloCumple, tieneLineasRegalo } from '../../hooks/useRegaloCumple';
 import CuponInput from './components/CuponInput';
 import { getConfiguracion } from '../../api/configuracion';
 import { imprimirLocal, reimprimirConFallback } from '../../utils/impresionLocal';
@@ -57,10 +59,11 @@ export default function PedidoPage() {
     queryFn: () => getProductos({ solo_vendibles: true, solo_disponibles: true, order_by: 'mas_vendido', ...(categoriaActiva ? { categoria_id: categoriaActiva } : {}) }),
   });
 
-  // Mapa producto_id → item del pedido
+  // Mapa producto_id → item del pedido (sin las líneas de regalo de
+  // cumpleaños, que no se editan: tocar el producto agrega una línea normal)
   const itemsPorProducto = useMemo(() => {
     return (pedido?.detalles ?? []).reduce((acc, d) => {
-      if (d.producto_id) acc[d.producto_id] = d;
+      if (d.producto_id && !Number(d.es_regalo)) acc[d.producto_id] = d;
       return acc;
     }, {});
   }, [pedido]);
@@ -68,7 +71,7 @@ export default function PedidoPage() {
   // Mapa combo_id → item del pedido
   const itemsPorCombo = useMemo(() => {
     return (pedido?.detalles ?? []).reduce((acc, d) => {
-      if (d.combo_id) acc[d.combo_id] = d;
+      if (d.combo_id && !Number(d.es_regalo)) acc[d.combo_id] = d;
       return acc;
     }, {});
   }, [pedido]);
@@ -402,6 +405,10 @@ export default function PedidoPage() {
               )}
             </div>
 
+            {esPendiente && (
+              <ClientePedido pedidoId={id} pedido={pedido} puedeAsignar={puedeCrear} puedeRegalo={puedeCobrar} />
+            )}
+
             {/* Lista items */}
             <div className="flex-1 overflow-y-auto divide-y divide-gray-100 dark:divide-gray-700">
               {(!pedido.detalles || pedido.detalles.length === 0) ? (
@@ -410,11 +417,19 @@ export default function PedidoPage() {
                   <p className="text-sm">Sin productos todavía</p>
                 </div>
               ) : (
-                pedido.detalles.map(item => (
+                pedido.detalles.map(item => {
+                  // Las líneas de regalo de cumpleaños no se editan ni se
+                  // borran una por una: solo con "Quitar" en el aviso.
+                  const esRegalo = Number(item.es_regalo) === 1;
+                  const editable = esPendiente && puedeCrear && !esRegalo;
+                  return (
                   <div key={item.id} className="px-4 py-3 space-y-1.5">
                     <div className="flex items-center gap-2">
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate">
+                          {esRegalo && (
+                            <span className="mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-pink-100 text-pink-700 dark:bg-pink-900/40 dark:text-pink-300">REGALO</span>
+                          )}
                           {item.combo ? `Combo: ${item.combo.nombre}` : item.producto?.nombre}
                         </p>
                         {item.combo?.productos?.length > 0 && (
@@ -431,7 +446,7 @@ export default function PedidoPage() {
                         )}
                       </div>
                       {item.peso != null ? (
-                        esPendiente && puedeCrear ? (
+                        editable ? (
                           <button
                             onClick={() => setModalPeso({ modo: 'editar', producto: item.producto, itemId: item.id, pesoInicial: parseFloat(item.peso) })}
                             className="text-xs font-semibold text-blue-600 dark:text-blue-400 px-2 py-1 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors shrink-0"
@@ -441,7 +456,7 @@ export default function PedidoPage() {
                         ) : (
                           <span className="text-sm font-semibold text-gray-600 dark:text-gray-300 shrink-0">{parseFloat(item.peso).toFixed(3)} kg</span>
                         )
-                      ) : esPendiente && puedeCrear ? (
+                      ) : editable ? (
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             onClick={() => decrementar(item)}
@@ -465,7 +480,7 @@ export default function PedidoPage() {
                       <p className="text-sm font-bold text-gray-800 dark:text-gray-100 w-14 text-right shrink-0">
                         Bs {(parseFloat(item.precio) * item.cantidad).toFixed(2)}
                       </p>
-                      {esPendiente && puedeCrear && (
+                      {editable && (
                         <button
                           onClick={() => quitar.mutate(item.id)}
                           className="shrink-0 p-1 rounded-lg text-gray-300 dark:text-gray-600 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
@@ -476,7 +491,7 @@ export default function PedidoPage() {
                     </div>
 
                     {/* Nota por item */}
-                    {esPendiente && puedeCrear ? (
+                    {editable ? (
                       notaEditando === item.id ? (
                         <div className="flex items-center gap-1.5">
                           <input
@@ -522,7 +537,8 @@ export default function PedidoPage() {
                       <p className="text-xs text-amber-600 dark:text-amber-400 italic">Nota: {item.nota}</p>
                     ) : null}
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -588,6 +604,7 @@ export default function PedidoPage() {
           total={total}
           pedidoId={id}
           detalles={pedido.detalles}
+          clientePedido={pedido.cliente ?? null}
           onClose={() => setModalCobrar(false)}
           onExito={() => {
             qc.invalidateQueries({ queryKey: ['mesas'] });
@@ -634,7 +651,7 @@ export default function PedidoPage() {
 
 /* ─── Modal Cobrar ──────────────────────────────────────────────────────── */
 
-function ModalCobrar({ total, pedidoId, detalles, onClose, onExito }) {
+function ModalCobrar({ total: totalPedido, pedidoId, detalles, clientePedido, onClose, onExito }) {
   const qc = useQueryClient();
   const [metodo, setMetodo] = useState('efectivo');
   const [verQrPropio, setVerQrPropio] = useState(false);
@@ -642,13 +659,39 @@ function ModalCobrar({ total, pedidoId, detalles, onClose, onExito }) {
   const [error, setError] = useState(null);
   const [pagoQr, setPagoQr] = useState(null);
   const [ventaExitosa, setVentaExitosa] = useState(null); // { metodoPago } | null
-  const [clienteFidelidad, setClienteFidelidad] = useState(null);
+  // Si el pedido ya tiene cliente (asignado en la mesa), viene preseleccionado.
+  const [clienteFidelidad, setClienteFidelidad] = useState(clientePedido);
   const [puntosCanjear, setPuntosCanjear] = useState(0);
   const [descuentoPuntos, setDescuentoPuntos] = useState(0);
   const [cuponAplicado, setCuponAplicado] = useState(null); // { codigo, descuento } | null
 
   const { data: config = {} } = useQuery({ queryKey: ['configuracion'], queryFn: getConfiguracion, staleTime: 60_000 });
   const puedeCanjearPuntos = metodo === 'qr' ? config.fidelidad_canje_qr === 'true' : config.fidelidad_canje_efectivo !== 'false';
+
+  // Regalo de cumpleaños (spec §5.5): con líneas de regalo, el total a cobrar
+  // es el del ajuste (lo que el nivel ya no cubre pasa a cobrarse) y se manda
+  // como total_esperado. Se recalcula al cambiar los puntos a canjear.
+  const conRegalo = tieneLineasRegalo(detalles);
+  const puntosEfectivos = puedeCanjearPuntos ? puntosCanjear : 0;
+  const { ajuste, pendiente: ajustePendiente } = useAjusteRegaloCumple(pedidoId, puntosEfectivos, { enabled: conRegalo });
+  // Nivel que el cliente alcanza sin canje (el aplicado en la mesa), para el texto del aviso.
+  const regaloSinCanje = useRegaloDisponible(clientePedido?.id, 0, { enabled: conRegalo && (ajuste?.ajuste?.length ?? 0) > 0 });
+  const total = conRegalo && ajuste ? parseFloat(ajuste.total) : totalPedido;
+
+  // El backend no pisa el cliente ya asignado al cobrar: si se elige otro, se
+  // reasigna en el pedido (eso también quita las líneas de regalo).
+  const reasignar = useMutation({
+    mutationFn: (c) => asignarCliente(pedidoId, c.id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['venta', String(pedidoId)] });
+      qc.invalidateQueries({ queryKey: ['cumple-regalo-ajuste', String(pedidoId)] });
+    },
+    onError: (err) => setError(err?.response?.data?.mensaje ?? 'No se pudo cambiar el cliente'),
+  });
+  const cambiarCliente = (c) => {
+    setClienteFidelidad(c);
+    if (c && clientePedido && c.id !== clientePedido.id) reasignar.mutate(c);
+  };
 
   const descuentoCupon = cuponAplicado?.descuento ?? 0;
   const totalFinal = Math.max(0, total - (puedeCanjearPuntos ? descuentoPuntos : 0) - descuentoCupon);
@@ -664,6 +707,7 @@ function ModalCobrar({ total, pedidoId, detalles, onClose, onExito }) {
       cliente_id: clienteFidelidad?.id, puntos_canjear: puedeCanjearPuntos ? puntosCanjear : 0,
       cupon_codigo: cuponAplicado?.codigo,
       qr_confirmado: qrConfirmado,
+      total_esperado: conRegalo && ajuste ? total : undefined,
     }),
     onSuccess: (resultado) => {
       setVerQrPropio(false);
@@ -678,11 +722,23 @@ function ModalCobrar({ total, pedidoId, detalles, onClose, onExito }) {
       setError(err?.response?.data?.mensaje ?? 'Error al cobrar');
       // Por si el modo QR cambió desde Configuración mientras el POS estaba abierto.
       if (metodo === 'qr') qc.invalidateQueries({ queryKey: ['configuracion-publica'] });
+      // El regalo cambió entre la vista previa y el cobro: se muestra el ajuste
+      // nuevo (y su total) sin cerrar el modal.
+      const datos = err?.response?.data;
+      if (err?.response?.status === 409 && Array.isArray(datos?.ajuste)) {
+        qc.setQueryData(['cumple-regalo-ajuste', String(pedidoId), Number(puntosEfectivos)], (prev) => ({ ...(prev || {}), ajuste: datos.ajuste, total: datos.total }));
+        qc.invalidateQueries({ queryKey: ['cumple-regalo-ajuste', String(pedidoId)] });
+        qc.invalidateQueries({ queryKey: ['venta', String(pedidoId)] });
+        setVerQrPropio(false);
+      }
     },
   });
 
+  const esperandoAjuste = conRegalo && (ajustePendiente || !ajuste);
+
   const confirmarCobro = () => {
     setError(null);
+    if (esperandoAjuste) return;
     if (metodo === 'qr' && qrPos.manual) setVerQrPropio(true);
     else cobrar.mutate();
   };
@@ -764,9 +820,24 @@ function ModalCobrar({ total, pedidoId, detalles, onClose, onExito }) {
           )}
         </div>
 
+        {conRegalo && ajuste?.ajuste?.length > 0 && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 space-y-1">
+            {ajuste.ajuste.map((l) => {
+              const meta = regaloSinCanje?.nivel?.puntos_meta;
+              const producto = `${l.nombre}${l.cantidad > 1 ? ` ×${l.cantidad}` : ''}`;
+              const precio = `Bs ${parseFloat(l.precio).toFixed(2)}${l.cantidad > 1 ? ' c/u' : ''}`;
+              return (
+                <p key={`${l.detalle_id}-${l.cantidad}`} className="text-xs text-amber-700 dark:text-amber-400">
+                  🎂 {meta ? `El cliente ya no alcanza ${meta} pts` : 'El regalo de cumpleaños ya no aplica'}: {producto} se cobra a {precio}
+                </p>
+              );
+            })}
+          </div>
+        )}
+
         <ClienteFidelidad
           cliente={clienteFidelidad}
-          onCambiarCliente={setClienteFidelidad}
+          onCambiarCliente={cambiarCliente}
           puntosCanjear={puntosCanjear}
           onCambiarPuntos={(puntos, descuento) => { setPuntosCanjear(puntos); setDescuentoPuntos(descuento); }}
           metodoPago={metodo}
@@ -815,10 +886,10 @@ function ModalCobrar({ total, pedidoId, detalles, onClose, onExito }) {
           </button>
           <button
             onClick={confirmarCobro}
-            disabled={cobrar.isPending}
+            disabled={cobrar.isPending || esperandoAjuste || reasignar.isPending}
             className="px-5 py-2 rounded-xl text-sm bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors disabled:opacity-60"
           >
-            {cobrar.isPending ? 'Procesando...' : metodo === 'qr' && qrPos.manual ? 'Mostrar QR' : 'Confirmar cobro'}
+            {cobrar.isPending ? 'Procesando...' : esperandoAjuste ? 'Calculando...' : metodo === 'qr' && qrPos.manual ? 'Mostrar QR' : 'Confirmar cobro'}
           </button>
         </div>
       </div>

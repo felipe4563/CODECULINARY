@@ -14,6 +14,8 @@ import { getCategorias } from '../../api/categorias';
 import { getCombosActivos } from '../../api/combos';
 import { getPromocionesActivas } from '../../api/promociones';
 import ClienteFidelidad from './components/ClienteFidelidad';
+import AvisoRegaloCumple from './components/AvisoRegaloCumple';
+import { useRegaloDisponible } from '../../hooks/useRegaloCumple';
 import CuponInput from './components/CuponInput';
 import GirarRuletaPanel from '../ruleta/GirarRuletaPanel';
 import { getConfiguracion } from '../../api/configuracion';
@@ -664,10 +666,18 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
   const [cuponAplicado, setCuponAplicado] = useState(null); // { codigo, descuento } | null
   const [mostrarRuleta, setMostrarRuleta] = useState(false);
   const [verQrPropio, setVerQrPropio] = useState(false);
+  const [aplicarRegalo, setAplicarRegalo] = useState(false);
   const qrPos = useQrPos();
 
   const { data: config = {} } = useQuery({ queryKey: ['configuracion'], queryFn: getConfiguracion, staleTime: 60_000 });
   const puedeCanjearPuntos = metodo === 'qr' ? config.fidelidad_canje_qr === 'true' : config.fidelidad_canje_efectivo !== 'false';
+
+  // Regalo de cumpleaños (spec §5.4): las líneas de regalo no entran al
+  // carrito editable; solo se muestran acá y se pide con aplicar_regalo_cumple.
+  // Si deja de estar disponible (p. ej. subió el canje), se desmarca solo.
+  const regalo = useRegaloDisponible(clienteFidelidad?.id, puedeCanjearPuntos ? puntosCanjear : 0);
+  if (aplicarRegalo && regalo && !regalo.disponible) setAplicarRegalo(false);
+  const regaloActivo = aplicarRegalo && regalo?.disponible === true;
 
   const descuentoCupon = cuponAplicado?.descuento ?? 0;
   const totalFinal = Math.max(0, total - (puedeCanjearPuntos ? descuentoPuntos : 0) - descuentoCupon);
@@ -691,9 +701,11 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
       puntos_canjear: puedeCanjearPuntos ? puntosCanjear : 0,
       cupon_codigo: cuponAplicado?.codigo,
       qr_confirmado: qrConfirmado,
+      aplicar_regalo_cumple: regaloActivo || undefined,
     }),
     onSuccess: (resultado) => {
       setVerQrPropio(false);
+      if (regaloActivo) qc.invalidateQueries({ queryKey: ['cumple-regalo-disponible'] });
       if (resultado.pago_qr) {
         setPagoQrEstado({ pedidoId: resultado.pedido.id, pagoQr: resultado.pago_qr });
       } else {
@@ -799,11 +811,33 @@ function ModalCobrar({ total, carrito, tipo, mesaId, nombreCliente, sesionCajaId
 
         <ClienteFidelidad
           cliente={clienteFidelidad}
-          onCambiarCliente={setClienteFidelidad}
+          onCambiarCliente={(c) => { setClienteFidelidad(c); setAplicarRegalo(false); }}
           puntosCanjear={puntosCanjear}
           onCambiarPuntos={(puntos, descuento) => { setPuntosCanjear(puntos); setDescuentoPuntos(descuento); }}
           metodoPago={metodo}
         />
+
+        {clienteFidelidad?.id && (
+          <AvisoRegaloCumple
+            disponible={regalo}
+            aplicado={regaloActivo}
+            onAplicar={() => setAplicarRegalo(true)}
+            onQuitar={() => setAplicarRegalo(false)}
+          />
+        )}
+        {regaloActivo && (
+          <div className="border border-border rounded-xl divide-y divide-border">
+            {regalo.nivel.productos.map((p) => (
+              <div key={p.producto_id} className="px-3 py-1.5 flex items-center justify-between gap-2 text-sm">
+                <span className="truncate text-foreground">
+                  <span className="mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-pink-100 text-pink-700 dark:bg-pink-900/40 dark:text-pink-300">REGALO</span>
+                  {p.nombre} ×{p.cantidad}
+                </span>
+                <span className="shrink-0 font-semibold text-foreground">Bs 0.00</span>
+              </div>
+            ))}
+          </div>
+        )}
 
         <CuponInput
           subtotal={total - descuentoPuntos}
