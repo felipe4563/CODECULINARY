@@ -155,6 +155,15 @@ describe('Pedido: asignar cliente y regalo de cumpleaños', () => {
       expect(otra.status).toBe(409);
     });
 
+    it('dos aplicar en paralelo → un solo regalo', async () => {
+      const cp = await nuevoCliente();
+      const pp = await nuevoPedido({ cliente_id: cp.id });
+      const url = `/api/v1/ventas/${pp.id}/regalo-cumple`;
+      const rs = await Promise.all([request(app).post(url).set(auth()), request(app).post(url).set(auth())]);
+      expect(rs.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(await lineasRegalo(pp.id)).toHaveLength(1);
+    });
+
     it('cliente sin puntos suficientes → 409', async () => {
       const pobre = await nuevoCliente({ puntos: 10 });
       const p3 = await nuevoPedido({ cliente_id: pobre.id });

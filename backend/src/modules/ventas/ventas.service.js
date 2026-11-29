@@ -1148,20 +1148,30 @@ function _mensajeRegaloNoDisponible(r) {
   }
 }
 
-async function aplicarRegaloCumple(pedido_id, alcance) {
-  const pedido = await _pedidoEditableRegalo(pedido_id, alcance);
-  if (!pedido.cliente_id) throw Object.assign(new Error('El pedido no tiene cliente'), { status: 400 });
+async function _bloquearPedidoEditable(pedido_id, alcance, transaction) {
+  const pedido = await Pedido.findByPk(pedido_id, { transaction, lock: transaction.LOCK.UPDATE });
+  if (!pedido) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
+  _verificarAlcance(pedido, alcance);
+  if (!['pendiente', 'listo'].includes(pedido.estado)) {
+    throw Object.assign(new Error('El pedido no admite cambios'), { status: 409 });
+  }
+  return pedido;
+}
 
-  await sequelize.transaction(async (transaction) => {
+async function aplicarRegaloCumple(pedido_id, alcance) {
+  const pedido = await sequelize.transaction(async (transaction) => {
+    const p = await _bloquearPedidoEditable(pedido_id, alcance, transaction);
+    if (!p.cliente_id) throw Object.assign(new Error('El pedido no tiene cliente'), { status: 400 });
     const existentes = await DetallePedido.count({ where: { pedido_id, es_regalo: 1 }, transaction });
     if (existentes) throw Object.assign(new Error('El pedido ya tiene un regalo aplicado'), { status: 409 });
-    const r = await regaloDisponible({ cliente_id: pedido.cliente_id, sucursal_id: pedido.sucursal_id, puntos_canjear: 0, transaction });
+    const r = await regaloDisponible({ cliente_id: p.cliente_id, sucursal_id: p.sucursal_id, puntos_canjear: 0, transaction });
     if (!r.disponible) throw Object.assign(new Error(_mensajeRegaloNoDisponible(r)), { status: 409 });
-    for (const p of r.nivel.productos) {
+    for (const prod of r.nivel.productos) {
       await DetallePedido.create({
-        pedido_id, producto_id: p.producto_id, cantidad: p.cantidad, precio: 0, es_regalo: 1,
+        pedido_id, producto_id: prod.producto_id, cantidad: prod.cantidad, precio: 0, es_regalo: 1,
       }, { transaction });
     }
+    return p;
   });
 
   await _recalcularTotal(pedido_id);
@@ -1171,12 +1181,14 @@ async function aplicarRegaloCumple(pedido_id, alcance) {
 }
 
 async function quitarRegaloCumple(pedido_id, alcance) {
-  const pedido = await _pedidoEditableRegalo(pedido_id, alcance);
-  const borradas = await DetallePedido.destroy({ where: { pedido_id, es_regalo: 1 } });
-  if (!borradas) throw Object.assign(new Error('El pedido no tiene regalo'), { status: 409 });
+  await sequelize.transaction(async (transaction) => {
+    await _bloquearPedidoEditable(pedido_id, alcance, transaction);
+    const borradas = await DetallePedido.destroy({ where: { pedido_id, es_regalo: 1 }, transaction });
+    if (!borradas) throw Object.assign(new Error('El pedido no tiene regalo'), { status: 409 });
+  });
   await _recalcularTotal(pedido_id);
   emitir('restaurante:actualizar', { tipo: 'pedido_items' });
-  return obtener(pedido.id);
+  return obtener(pedido_id);
 }
 
 async function actualizarItem(pedido_id, item_id, { cantidad, nota, estado, peso }, alcance) {
