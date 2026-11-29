@@ -605,6 +605,16 @@ async function _finalizarVenta({ pedido, detalles, metodo_pago, monto_recibido, 
   return monto_neto;
 }
 
+// Copia JSON del pedido para imprimir: las líneas de regalo de cumpleaños
+// llevan el sufijo " (REGALO)". Nunca toca la instancia de Sequelize.
+function _jsonParaImpresion(pedido) {
+  const json = pedido.toJSON();
+  for (const d of json.detalles || []) {
+    if (d.es_regalo && d.producto) d.producto.nombre = `${d.producto.nombre} (REGALO)`;
+  }
+  return json;
+}
+
 async function _emitirImpresion(pedido, metodo_pago, cambio, sucursal_id, numeroOrdenDiarioOverride, { esReimpresion = false, suprimirCocina = false } = {}) {
   const cfgRows = await Configuracion.findAll({ where: { clave: ['nombre_negocio', 'simbolo_moneda', 'direccion', 'telefono', 'flujo_cocina', 'cocina_destino', 'cocina_pantalla_dedicada', 'logo'] } });
   const cfg = cfgRows.reduce((o, r) => { o[r.clave] = r.valor; return o; }, {});
@@ -652,16 +662,17 @@ async function _emitirImpresion(pedido, metodo_pago, cambio, sucursal_id, numero
   // necesita el dato en el propio cuerpo para poder rechazar un ticket que
   // no le corresponde (ver agent.js). `null` en cocina compartida es
   // intencional: significa "cualquier agente de la sucursal debe imprimirlo".
+  const pedidoJson = _jsonParaImpresion(pedido);
   let datosCaja = null;
   if (imprimirTicketCliente || esReimpresion) {
-    datosCaja = { pedido: pedido.toJSON(), metodo_pago, cambio, config: cfg, numero_orden_diario, modo_impresion, ancho_papel_bluetooth, caja_id };
+    datosCaja = { pedido: pedidoJson, metodo_pago, cambio, config: cfg, numero_orden_diario, modo_impresion, ancho_papel_bluetooth, caja_id };
     emitir('print:caja', datosCaja, sucursal_id, caja_id);
   }
 
   let datosCocina = null;
   if (cfg.flujo_cocina === 'fisico' && !suprimirCocina) {
     const cocinaPorCaja = cfg.cocina_destino === 'por_caja';
-    datosCocina = { pedido: pedido.toJSON(), config: cfg, numero_orden_diario, modo_impresion, ancho_papel_bluetooth, caja_id: cocinaPorCaja ? caja_id : null };
+    datosCocina = { pedido: pedidoJson, config: cfg, numero_orden_diario, modo_impresion, ancho_papel_bluetooth, caja_id: cocinaPorCaja ? caja_id : null };
     if (cocinaPorCaja) {
       // Cada caja imprime su propio ticket de cocina junto con el de venta
       // — para negocios chicos sin una estación de cocina fija compartida.

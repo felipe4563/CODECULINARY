@@ -1,6 +1,7 @@
+const { Op } = require('sequelize');
 const sequelize = require('../../config/database');
 const {
-  Cliente, Producto, CumpleNivel, CumpleNivelProducto, CumpleRegaloCanjeado,
+  Cliente, Producto, Pedido, DetallePedido, Usuario, CumpleNivel, CumpleNivelProducto, CumpleRegaloCanjeado,
 } = require('../../models');
 const { _configCumple, _hoyBolivia } = require('../../jobs/cumpleanos.job');
 const { ventanaCumple, elegirNivel } = require('./regla');
@@ -156,4 +157,42 @@ async function desactivarNivel(id, sucursal_id) {
   return _cargarNivel(nivel.id, sucursal_id);
 }
 
-module.exports = { configRegalo, regaloDisponible, listarNiveles, crearNivel, actualizarNivel, desactivarNivel };
+const _FECHA = /^\d{4}-\d{2}-\d{2}$/;
+
+async function listarCanjes({ sucursal_id, desde, hasta }) {
+  if (!_FECHA.test(desde || '') || !_FECHA.test(hasta || '')
+    || Number.isNaN(new Date(`${desde}T00:00:00-04:00`).getTime())
+    || Number.isNaN(new Date(`${hasta}T00:00:00-04:00`).getTime())) {
+    throw err('Las fechas desde y hasta son requeridas (formato AAAA-MM-DD)', 400);
+  }
+  const ini = new Date(`${desde}T00:00:00-04:00`);
+  const fin = new Date(`${hasta}T23:59:59.999-04:00`);
+  const canjes = await CumpleRegaloCanjeado.findAll({
+    where: { creado_en: { [Op.between]: [ini, fin] } },
+    include: [
+      { model: Cliente, as: 'cliente', attributes: ['id', 'nombre'] },
+      { model: CumpleNivel, as: 'nivel', attributes: ['puntos_meta', 'nombre'] },
+      { model: Usuario, as: 'usuario', attributes: ['nombre'] },
+      {
+        model: Pedido, as: 'pedido', attributes: ['id'], required: true, where: { sucursal_id },
+        include: [{
+          model: DetallePedido, as: 'detalles', attributes: ['cantidad', 'es_regalo'], required: false, where: { es_regalo: true },
+          include: [{ model: Producto, as: 'producto', attributes: ['nombre'] }],
+        }],
+      },
+    ],
+    order: [['creado_en', 'DESC'], ['id', 'DESC']],
+  });
+  return canjes.map((c) => ({
+    id: c.id,
+    creado_en: c.creado_en,
+    cliente: c.cliente ? { id: c.cliente.id, nombre: c.cliente.nombre } : null,
+    nivel: c.nivel ? { puntos_meta: c.nivel.puntos_meta, nombre: c.nivel.nombre } : null,
+    puntos: c.puntos,
+    pedido_id: c.pedido_id,
+    usuario: c.usuario ? { nombre: c.usuario.nombre } : null,
+    productos: (c.pedido.detalles || []).map((d) => ({ nombre: d.producto ? d.producto.nombre : null, cantidad: d.cantidad })),
+  }));
+}
+
+module.exports = { listarCanjes, configRegalo, regaloDisponible, listarNiveles, crearNivel, actualizarNivel, desactivarNivel };

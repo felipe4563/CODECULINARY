@@ -29,4 +29,11 @@ async function disponible(req, res, next) {
   } catch (e) { next(e); }
 }
 
-module.exports = { listarNiveles, crearNivel, actualizarNivel, desactivarNivel, disponible };
+async function listarCanjes(req, res, next) {
+  try {
+    const { desde, hasta } = req.query;
+    res.json({ ok: true, datos: await svc.listarCanjes({ sucursal_id: req.usuario.sucursal_id, desde, hasta }) });
+  } catch (e) { next(e); }
+}
+
+module.exports = { listarCanjes, listarNiveles, crearNivel, actualizarNivel, desactivarNivel, disponible };
