@@ -44,13 +44,13 @@ describe('Pago QR (CodePay) con regalo de cumpleaños', () => {
     clientes.push(c);
     return c;
   };
-  const pedidoConRegalo = async (cliente) => {
+  const pedidoConRegalo = async (cliente, cuerpo = {}) => {
     const p = await Pedido.create({
       sucursal_id: suc.id, usuario_id: usuario.id, sesion_caja_id: sesion.id, tipo: 'llevar', estado: 'pendiente', cliente_id: cliente.id,
     });
     const item = await request(app).post(`/api/v1/ventas/${p.id}/items`).set(auth()).send({ producto_id: plato.id, cantidad: 1 });
     expect(item.status).toBe(201);
-    const reg = await request(app).post(`/api/v1/ventas/${p.id}/regalo-cumple`).set(auth());
+    const reg = await request(app).post(`/api/v1/ventas/${p.id}/regalo-cumple`).set(auth()).send(cuerpo);
     expect(reg.status).toBe(200);
     return p;
   };
@@ -343,5 +343,58 @@ describe('Pago QR (CodePay) con regalo de cumpleaños', () => {
       await Pedido.update({ cupon_id: null, descuento_cupon: 0 }, { where: { id: p.id } });
       await Cupon.destroy({ where: { id: cupon.id } });
     }
+  });
+
+  // El nivel 1000 suma un grupo para elegir: Vino 40 o Cerveza 15 (×1).
+  describe('nivel con opciones a elegir', () => {
+    let vino, cerveza;
+
+    beforeAll(async () => {
+      vino = await Producto.create({ sucursal_id: suc.id, categoria_id: cat.id, nombre: 'Vino', precio: 40, stock: null });
+      cerveza = await Producto.create({ sucursal_id: suc.id, categoria_id: cat.id, nombre: 'Cerveza', precio: 15, stock: null });
+      await CumpleNivelProducto.create({ nivel_id: n1000.id, producto_id: vino.id, cantidad: 1, es_opcion: true });
+      await CumpleNivelProducto.create({ nivel_id: n1000.id, producto_id: cerveza.id, cantidad: 1, es_opcion: true });
+    });
+
+    afterAll(async () => {
+      const ids = (await Pedido.findAll({ where: { sucursal_id: suc.id }, attributes: ['id'] })).map((p) => p.id);
+      await DetallePedido.destroy({ where: { pedido_id: ids, producto_id: [vino.id, cerveza.id] } });
+      await CumpleNivelProducto.destroy({ where: { nivel_id: n1000.id, producto_id: [vino.id, cerveza.id] } });
+      await Producto.destroy({ where: { id: [vino.id, cerveza.id] } });
+    });
+
+    it('baja de nivel con opción elegida: el QR cobra el Vino y al cancelar vuelve gratis, sin etiqueta, con puntos y canje restaurados', async () => {
+      await setConfig('fidelidad_canje_qr', 'true');
+      const c = await nuevoCliente(1000);
+      const p = await pedidoConRegalo(c, { opcion_producto_id: vino.id });
+      mockQr();
+      const res = await cobrarQr(p, { puntos_canjear: 300 });
+      expect(res.status).toBe(200);
+      // 50 + Torta 30 + Carne 45 + Vino 40 = 165; − 300 pts × 0,10 = 135
+      expect(res.body.datos.pago_qr.monto_neto).toBe(135);
+      expect(montoGenerado()).toBe(135);
+      const cobrado = (await lineas(p.id)).find((l) => !l.es_regalo && l.producto_id === vino.id);
+      expect(Number(cobrado.precio)).toBe(40);
+      expect(cobrado.nota).toContain('[regalo-ajuste]');
+      expect(await puntosDe(c)).toBe(1000 - 300 - 200);
+
+      const cancel = await request(app).post(`/api/v1/ventas/${p.id}/pago-qr/cancelar`).set(auth());
+      expect(cancel.status).toBe(200);
+      const ped = await Pedido.findByPk(p.id);
+      expect(ped.estado).toBe('pendiente');
+      expect(ped.puntos_regalo).toBe(0);
+      expect(ped.puntos_canjeados).toBe(0);
+      expect(Number(ped.total)).toBe(50);
+      expect(await puntosDe(c)).toBe(1000);
+      expect(await CumpleRegaloCanjeado.count({ where: { cliente_id: c.id } })).toBe(0);
+      const ls = await lineas(p.id);
+      expect(ls).toHaveLength(4);
+      expect(ls.some((l) => (l.nota || '').includes('[regalo-ajuste]'))).toBe(false);
+      const vinoLinea = ls.find((l) => l.producto_id === vino.id);
+      expect(vinoLinea.es_regalo).toBeTruthy();
+      expect(Number(vinoLinea.precio)).toBe(0);
+      expect(vinoLinea.cantidad).toBe(1);
+      expect(ls.filter((l) => l.es_regalo)).toHaveLength(3);
+    });
   });
 });

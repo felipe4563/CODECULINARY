@@ -49,6 +49,7 @@ async function _nivelVigente(pedido, lineasRegalo, puntosCanjear, transaction, b
   const niveles = await CumpleNivel.findAll({
     where: { sucursal_id: pedido.sucursal_id, activo: 1 },
     include: [{ model: CumpleNivelProducto, as: 'productos' }],
+    order: [[{ model: CumpleNivelProducto, as: 'productos' }, 'producto_id', 'ASC']],
     transaction,
   });
   const elegido = elegirNivelParaLineas(niveles.map((n) => ({

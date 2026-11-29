@@ -103,7 +103,7 @@ function ModalNivel({ nivel, onClose, onExito }) {
         </div>
 
         <div>
-          <label className={labelCls}>Productos del regalo <span className="text-destructive">*</span></label>
+          <label className={labelCls}>Productos fijos</label>
           <LineasProductos lineas={lineas} setLineas={setLineas} productos={productos} />
         </div>
 

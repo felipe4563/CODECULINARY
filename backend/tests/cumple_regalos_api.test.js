@@ -319,5 +319,52 @@ describe('API de regalo de cumpleaños por niveles', () => {
         .send({ productos: [], opciones: [] });
       expect(sinNada.status).toBe(400);
     });
+
+    describe('PUT parcial conserva la otra lista', () => {
+      let nivelP;
+      const put = (body) => request(app).put(`/api/v1/cumple-regalos/niveles/${nivelP.id}`).set(auth()).send(body);
+      const ids = (l) => l.map((x) => x.producto_id).sort();
+
+      beforeEach(async () => {
+        const res = await crear({
+          nombre: 'Parcial', puntos_meta: 5400 + Math.floor(Math.random() * 1000),
+          productos: [{ producto_id: torta.id, cantidad: 1 }],
+          opciones: [{ producto_id: vino.id, cantidad: 1 }, { producto_id: cerveza.id, cantidad: 2 }],
+        });
+        expect(res.status).toBe(201);
+        nivelP = res.body.datos;
+      });
+      afterEach(async () => {
+        await CumpleNivelProducto.destroy({ where: { nivel_id: nivelP.id } });
+        await CumpleNivel.destroy({ where: { id: nivelP.id } });
+      });
+
+      it('solo productos conserva las opciones', async () => {
+        const res = await put({ productos: [{ producto_id: torta.id, cantidad: 3 }] });
+        expect(res.status).toBe(200);
+        expect(res.body.datos.productos).toEqual([expect.objectContaining({ producto_id: torta.id, cantidad: 3 })]);
+        expect(ids(res.body.datos.opciones)).toEqual([vino.id, cerveza.id].sort());
+      });
+
+      it('solo opciones conserva los fijos', async () => {
+        const res = await put({ opciones: [{ producto_id: vino.id, cantidad: 1 }, { producto_id: cerveza.id, cantidad: 1 }] });
+        expect(res.status).toBe(200);
+        expect(ids(res.body.datos.productos)).toEqual([torta.id]);
+        expect(res.body.datos.opciones.map((o) => o.cantidad)).toEqual([1, 1]);
+      });
+
+      it('solo nombre conserva ambas listas', async () => {
+        const res = await put({ nombre: 'Renombrado' });
+        expect(res.status).toBe(200);
+        expect(res.body.datos.nombre).toBe('Renombrado');
+        expect(ids(res.body.datos.productos)).toEqual([torta.id]);
+        expect(ids(res.body.datos.opciones)).toEqual([vino.id, cerveza.id].sort());
+      });
+
+      it('valida el conjunto resultante (producto repetido con la lista conservada → 400)', async () => {
+        const res = await put({ productos: [{ producto_id: vino.id, cantidad: 1 }] });
+        expect(res.status).toBe(400);
+      });
+    });
   });
 });

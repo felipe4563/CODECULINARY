@@ -164,10 +164,20 @@ async function actualizarNivel(id, sucursal_id, datos = {}) {
   if (datos.nombre !== undefined) cambios.nombre = datos.nombre || null;
   if (datos.puntos_meta !== undefined) cambios.puntos_meta = _validarMeta(datos.puntos_meta);
   if (datos.activo !== undefined) cambios.activo = datos.activo ? 1 : 0;
-  // Si viene alguno de los dos, se reemplazan fijos y opciones (el que falta queda vacío).
-  const lineas = datos.productos !== undefined || datos.opciones !== undefined
-    ? await _validarProductos(datos.productos, datos.opciones, sucursal_id)
-    : null;
+  // Cada lista se reemplaza por separado: la que no viene se conserva. Se valida el conjunto resultante.
+  let lineas = null;
+  if (datos.productos !== undefined || datos.opciones !== undefined) {
+    const actuales = await CumpleNivelProducto.findAll({
+      where: { nivel_id: existente.id }, order: [['producto_id', 'ASC']],
+    });
+    const _previas = (esOpcion) => actuales.filter((p) => !!p.es_opcion === esOpcion)
+      .map((p) => ({ producto_id: p.producto_id, cantidad: p.cantidad }));
+    lineas = await _validarProductos(
+      datos.productos === undefined ? _previas(false) : datos.productos,
+      datos.opciones === undefined ? _previas(true) : datos.opciones,
+      sucursal_id,
+    );
+  }
   try {
     await sequelize.transaction(async (transaction) => {
       await existente.update(cambios, { transaction });
