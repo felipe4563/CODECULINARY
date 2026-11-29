@@ -11,13 +11,53 @@ const inputCls = 'w-full bg-background border border-input rounded-xl px-4 py-2.
 const labelCls = 'block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5';
 const msg = (err, def) => err?.response?.data?.mensaje ?? def;
 
+function LineasProductos({ lineas, setLineas, productos }) {
+  const setLinea = (i, k, v) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  return (
+    <>
+      <div className="space-y-2">
+        {lineas.map((l, i) => (
+          <div key={i} className="flex items-center gap-2">
+            <select value={l.producto_id} onChange={(e) => setLinea(i, 'producto_id', e.target.value)} className={inputCls}>
+              <option value="">Seleccionar producto...</option>
+              {productos.map((p) => (
+                <option key={p.id} value={p.id}>{p.nombre} — Bs {parseFloat(p.precio).toFixed(2)}</option>
+              ))}
+            </select>
+            <input
+              type="number" min="1" step="1" value={l.cantidad}
+              onChange={(e) => setLinea(i, 'cantidad', e.target.value)}
+              className={`${inputCls} !w-20`} title="Cantidad"
+            />
+            <button
+              type="button" onClick={() => setLineas((ls) => ls.filter((_, j) => j !== i))}
+              className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors" title="Quitar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        ))}
+      </div>
+      <button
+        type="button" onClick={() => setLineas((ls) => [...ls, { producto_id: '', cantidad: '1' }])}
+        className="mt-2 flex items-center gap-1.5 text-sm text-primary hover:underline"
+      >
+        <Plus className="w-4 h-4" /> Agregar producto
+      </button>
+    </>
+  );
+}
+
+const aLineas = (arr) => (arr ?? []).map((p) => ({ producto_id: String(p.producto_id), cantidad: String(p.cantidad) }));
+const lineaOk = (l) => l.producto_id && /^\d+$/.test(l.cantidad) && parseInt(l.cantidad, 10) >= 1;
+const aPayload = (ls) => ls.map((l) => ({ producto_id: parseInt(l.producto_id, 10), cantidad: parseInt(l.cantidad, 10) }));
+
 function ModalNivel({ nivel, onClose, onExito }) {
   const esNuevo = !nivel;
   const [nombre, setNombre] = useState(nivel?.nombre ?? '');
   const [meta, setMeta] = useState(nivel?.puntos_meta ?? '');
-  const [lineas, setLineas] = useState(
-    (nivel?.productos ?? []).map((p) => ({ producto_id: String(p.producto_id), cantidad: String(p.cantidad) })),
-  );
+  const [lineas, setLineas] = useState(aLineas(nivel?.productos));
+  const [opciones, setOpciones] = useState(aLineas(nivel?.opciones));
   const [error, setError] = useState(null);
 
   const { data: productos = [] } = useQuery({
@@ -30,7 +70,8 @@ function ModalNivel({ nivel, onClose, onExito }) {
       const datos = {
         nombre: nombre.trim() || null,
         puntos_meta: parseInt(meta, 10),
-        productos: lineas.map((l) => ({ producto_id: parseInt(l.producto_id, 10), cantidad: parseInt(l.cantidad, 10) })),
+        productos: aPayload(lineas),
+        opciones: aPayload(opciones),
       };
       return esNuevo ? crearNivel(datos) : actualizarNivel(nivel.id, datos);
     },
@@ -38,10 +79,14 @@ function ModalNivel({ nivel, onClose, onExito }) {
     onError: (err) => setError(msg(err, 'Error al guardar el nivel')),
   });
 
-  const setLinea = (i, k, v) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  const ids = [...lineas, ...opciones].map((l) => l.producto_id).filter(Boolean);
+  const repetido = new Set(ids).size !== ids.length;
+  const pocasOpciones = opciones.length === 1;
   const valido = /^\d+$/.test(String(meta)) && parseInt(meta, 10) > 0
-    && lineas.length > 0
-    && lineas.every((l) => l.producto_id && /^\d+$/.test(l.cantidad) && parseInt(l.cantidad, 10) >= 1);
+    && lineas.length + opciones.length > 0
+    && !pocasOpciones
+    && !repetido
+    && [...lineas, ...opciones].every(lineaOk);
 
   return (
     <Modal titulo={esNuevo ? 'Nuevo nivel de regalo' : 'Editar nivel de regalo'} onClose={onClose} ancho="max-w-lg">
@@ -59,36 +104,15 @@ function ModalNivel({ nivel, onClose, onExito }) {
 
         <div>
           <label className={labelCls}>Productos del regalo <span className="text-destructive">*</span></label>
-          <div className="space-y-2">
-            {lineas.map((l, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <select value={l.producto_id} onChange={(e) => setLinea(i, 'producto_id', e.target.value)} className={inputCls}>
-                  <option value="">Seleccionar producto...</option>
-                  {productos.map((p) => (
-                    <option key={p.id} value={p.id}>{p.nombre} — Bs {parseFloat(p.precio).toFixed(2)}</option>
-                  ))}
-                </select>
-                <input
-                  type="number" min="1" step="1" value={l.cantidad}
-                  onChange={(e) => setLinea(i, 'cantidad', e.target.value)}
-                  className={`${inputCls} !w-20`} title="Cantidad"
-                />
-                <button
-                  type="button" onClick={() => setLineas((ls) => ls.filter((_, j) => j !== i))}
-                  className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors" title="Quitar"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-          <button
-            type="button" onClick={() => setLineas((ls) => [...ls, { producto_id: '', cantidad: '1' }])}
-            className="mt-2 flex items-center gap-1.5 text-sm text-primary hover:underline"
-          >
-            <Plus className="w-4 h-4" /> Agregar producto
-          </button>
+          <LineasProductos lineas={lineas} setLineas={setLineas} productos={productos} />
         </div>
+
+        <div>
+          <label className={labelCls}>El cliente elige 1 de (opcional)</label>
+          <LineasProductos lineas={opciones} setLineas={setOpciones} productos={productos} />
+          {pocasOpciones && <p className="mt-1 text-xs text-destructive">El grupo para elegir necesita al menos 2 opciones.</p>}
+        </div>
+        {repetido && <p className="text-xs text-destructive">Un producto no puede repetirse en el mismo nivel.</p>}
 
         {error && <p className="text-sm text-destructive">{error}</p>}
 
@@ -167,7 +191,12 @@ export default function RegalosPorNivel({ puedeEditar }) {
                     <td className="py-2 pr-3 font-semibold tabular-nums">{n.puntos_meta}</td>
                     <td className="py-2 pr-3">{n.nombre || '—'}</td>
                     <td className="py-2 pr-3">
-                      {(n.productos ?? []).map((p) => `${p.cantidad}× ${p.producto?.nombre ?? 'Producto'}`).join(', ') || '—'}
+                      {(n.productos ?? []).map((p) => `${p.cantidad}× ${p.producto?.nombre ?? 'Producto'}`).join(', ') || (n.opciones?.length ? '' : '—')}
+                      {n.opciones?.length > 0 && (
+                        <span className="block text-muted-foreground">
+                          + elige 1: {n.opciones.map((p) => `${p.producto?.nombre ?? 'Producto'} ×${p.cantidad}`).join(' / ')}
+                        </span>
+                      )}
                     </td>
                     <td className="py-2 pr-3">{n.activo ? 'Activo' : 'Inactivo'}</td>
                     {puedeEditar && (
