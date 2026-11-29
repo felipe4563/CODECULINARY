@@ -36,9 +36,18 @@ function elegirNivel(niveles, puntosDisponibles) {
   return mejor;
 }
 
-function ajustarLineas(lineasRegalo, nivel) {
+// Combinaciones de regalo de un nivel: los productos fijos más, si el nivel
+// tiene grupo de opciones, UNA de ellas. Sin opciones hay una sola variante.
+function variantes(nivel) {
+  const fijos = (nivel && nivel.productos) || [];
+  const opciones = (nivel && nivel.opciones) || [];
+  if (!opciones.length) return [fijos];
+  return opciones.map((o) => [...fijos, o]);
+}
+
+function _ajustarConProductos(lineasRegalo, productos) {
   const libre = new Map();
-  for (const p of (nivel && nivel.productos) || []) {
+  for (const p of productos) {
     libre.set(p.producto_id, (libre.get(p.producto_id) || 0) + Number(p.cantidad));
   }
   return lineasRegalo.map((l) => {
@@ -47,6 +56,19 @@ function ajustarLineas(lineasRegalo, nivel) {
     libre.set(l.producto_id, disp - cantidadGratis);
     return { id: l.id, cantidadGratis, cantidadCobrar: Number(l.cantidad) - cantidadGratis };
   });
+}
+
+// Con opciones se prueba cada variante y se queda la que regala más cantidad
+// en total (en empate, la primera).
+function ajustarLineas(lineasRegalo, nivel) {
+  let mejor = null;
+  let mejorGratis = -1;
+  for (const v of variantes(nivel)) {
+    const r = _ajustarConProductos(lineasRegalo, v);
+    const gratis = r.reduce((s, x) => s + x.cantidadGratis, 0);
+    if (gratis > mejorGratis) { mejor = r; mejorGratis = gratis; }
+  }
+  return mejor;
 }
 
 // Nivel al cobrar un pedido que ya tiene líneas de regalo. Si el cliente
@@ -63,13 +85,15 @@ function elegirNivelParaLineas(niveles, puntosDisponibles, lineasRegalo) {
   for (const n of niveles || []) {
     if (!n.activo || Number(n.puntos_meta) > puntosDisponibles) continue;
     if (!ajustarLineas(lineasRegalo, n).every((r) => r.cantidadCobrar === 0)) continue;
-    const regala = new Map();
-    for (const p of n.productos || []) regala.set(p.producto_id, (regala.get(p.producto_id) || 0) + Number(p.cantidad));
-    const igual = regala.size === pedidas.size && [...pedidas].every(([id, c]) => regala.get(id) === c);
+    const igual = variantes(n).some((v) => {
+      const regala = new Map();
+      for (const p of v) regala.set(p.producto_id, (regala.get(p.producto_id) || 0) + Number(p.cantidad));
+      return regala.size === pedidas.size && [...pedidas].every(([id, c]) => regala.get(id) === c);
+    });
     if (igual && (!exacto || Number(n.puntos_meta) > Number(exacto.puntos_meta))) exacto = n;
     if (!cubre || Number(n.puntos_meta) > Number(cubre.puntos_meta)) cubre = n;
   }
   return exacto || cubre || elegirNivel(niveles, puntosDisponibles);
 }
 
-module.exports = { ventanaCumple, elegirNivel, ajustarLineas, elegirNivelParaLineas };
+module.exports = { ventanaCumple, elegirNivel, ajustarLineas, elegirNivelParaLineas, variantes };
