@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, X, Star, UserPlus, AlertTriangle, Loader2 } from 'lucide-react';
-import { getClientes, crearCliente, buscarClientePorDocumento, buscarClientesPorNombre } from '../../../api/clientes';
+import { getClientes, getCliente, crearCliente, buscarClientePorDocumento, buscarClientesPorNombre } from '../../../api/clientes';
 import { getConfiguracion } from '../../../api/configuracion';
 
 // Mini-formulario para dar de alta un cliente sin salir del cobro. Solo pide
@@ -212,6 +212,16 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
   const qc = useQueryClient();
 
   const { data: config = {} } = useQuery({ queryKey: ['configuracion'], queryFn: getConfiguracion, staleTime: 60_000 });
+  // El objeto `cliente` es una copia tomada al elegirlo (de la búsqueda, que
+  // queda en caché, o del pedido): sus puntos pueden estar viejos si ganó o
+  // gastó puntos después. Se leen siempre los puntos actuales del servidor.
+  const { data: clienteActual } = useQuery({
+    queryKey: ['cliente-puntos', cliente?.id],
+    queryFn: () => getCliente(cliente.id),
+    enabled: !!cliente?.id,
+    staleTime: 0,
+  });
+  const puntosCliente = clienteActual?.puntos ?? cliente?.puntos ?? 0;
   const fidelidadActiva = config.fidelidad_activa === 'true';
   const valorPunto = parseFloat(config.valor_punto_bs || 0);
   const canjePermitido = metodoPago === 'qr'
@@ -296,7 +306,7 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
           <Star className="w-4 h-4 text-primary shrink-0" />
           <div className="min-w-0">
             <p className="text-sm font-semibold text-foreground truncate">{cliente.nombre}</p>
-            <p className="text-xs text-muted-foreground">{cliente.puntos} puntos disponibles</p>
+            <p className="text-xs text-muted-foreground">{puntosCliente} puntos disponibles</p>
           </div>
         </div>
         {soloCambiar ? (
@@ -317,15 +327,15 @@ export default function ClienteFidelidad({ cliente, onCambiarCliente, puntosCanj
           </button>
         )}
       </div>
-      {fidelidadActiva && cliente.puntos > 0 && valorPunto > 0 && (
+      {fidelidadActiva && puntosCliente > 0 && valorPunto > 0 && (
         canjePermitido ? (
           <div className="flex items-center gap-2">
             <label className="text-xs text-muted-foreground shrink-0">Canjear puntos</label>
             <input
-              type="number" min="0" max={cliente.puntos}
+              type="number" min="0" max={puntosCliente}
               value={puntosCanjear}
               onChange={(e) => {
-                const v = Math.max(0, Math.min(cliente.puntos, parseInt(e.target.value, 10) || 0));
+                const v = Math.max(0, Math.min(puntosCliente, parseInt(e.target.value, 10) || 0));
                 onCambiarPuntos(v, v * valorPunto);
               }}
               className="w-20 bg-background border border-input rounded-lg px-2 py-1 text-sm text-foreground text-center focus:outline-none focus:ring-2 focus:ring-ring"

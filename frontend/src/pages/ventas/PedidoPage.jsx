@@ -723,6 +723,10 @@ function ModalCobrar({ total: totalPedido, pedidoId, detalles, clientePedido, on
     onSuccess: (resultado) => {
       setVerQrPropio(false);
       if (conRegalo) qc.invalidateQueries({ queryKey: ['cumple-regalo-disponible'] });
+      // Los puntos del cliente cambiaron con este cobro: que la próxima
+      // búsqueda o selección no muestre el saldo viejo.
+      qc.invalidateQueries({ queryKey: ['clientes-buscar'] });
+      qc.invalidateQueries({ queryKey: ['cliente-puntos'] });
       if (resultado.pago_qr) {
         setPagoQr(resultado.pago_qr);
       } else {
