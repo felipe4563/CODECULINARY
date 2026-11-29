@@ -57,6 +57,24 @@ async function eliminarItem(req, res, next) {
   catch (err) { next(err); }
 }
 
+async function asignarCliente(req, res, next) {
+  try {
+    const { cliente_id } = req.body;
+    if (!cliente_id) return res.status(400).json({ ok: false, mensaje: 'cliente_id es requerido' });
+    res.json({ ok: true, datos: await svc.asignarCliente(req.params.id, cliente_id, _alcance(req)) });
+  } catch (err) { next(err); }
+}
+
+async function aplicarRegaloCumple(req, res, next) {
+  try { res.json({ ok: true, datos: await svc.aplicarRegaloCumple(req.params.id, _alcance(req)) }); }
+  catch (err) { next(err); }
+}
+
+async function quitarRegaloCumple(req, res, next) {
+  try { res.json({ ok: true, datos: await svc.quitarRegaloCumple(req.params.id, _alcance(req)) }); }
+  catch (err) { next(err); }
+}
+
 async function cobrar(req, res, next) {
   try {
     const { metodo_pago } = req.body;
@@ -95,4 +113,4 @@ async function cancelarPagoQr(req, res, next) {
   catch (err) { next(err); }
 }
 
-module.exports = { listar, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem, cobrar, cancelar, listarCocina, marcarListo, marcarEntregado, estadoPagoQr, cancelarPagoQr };
+module.exports = { listar, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem, asignarCliente, aplicarRegaloCumple, quitarRegaloCumple, cobrar, cancelar, listarCocina, marcarListo, marcarEntregado, estadoPagoQr, cancelarPagoQr };

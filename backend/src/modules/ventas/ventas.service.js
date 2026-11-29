@@ -11,6 +11,7 @@ const { calcularPrecioPesable, redondearAMedio } = require('../../utils/precio')
 const { estaActivoHoy } = require('../../utils/disponibilidad');
 const { resolver: _resolverCupon } = require('../cupones/cupones.service');
 const mesasService = require('../mesas/mesas.service');
+const { regaloDisponible } = require('../cumpleRegalos/cumpleRegalos.service');
 
 // Rango del día calendario en hora de Bolivia (-04:00), sin depender de la
 // zona horaria del proceso de Node/VPS. Por defecto usa el momento actual;
@@ -1107,12 +1108,84 @@ async function agregarItem(pedido_id, { producto_id, combo_id, cantidad = 1, not
   return item;
 }
 
+const MSG_LINEA_REGALO = 'Las líneas de regalo solo se quitan con "Quitar regalo"';
+
+async function _pedidoEditableRegalo(pedido_id, alcance) {
+  const pedido = await Pedido.findByPk(pedido_id);
+  if (!pedido) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
+  _verificarAlcance(pedido, alcance);
+  if (!['pendiente', 'listo'].includes(pedido.estado)) {
+    throw Object.assign(new Error('El pedido no admite cambios'), { status: 409 });
+  }
+  return pedido;
+}
+
+async function asignarCliente(pedido_id, cliente_id, alcance) {
+  const pedido = await _pedidoEditableRegalo(pedido_id, alcance);
+  const cliente = await Cliente.findByPk(cliente_id);
+  if (!cliente) throw Object.assign(new Error('Cliente no encontrado'), { status: 404 });
+  if (pedido.cliente_id === cliente.id) return obtener(pedido_id);
+
+  await sequelize.transaction(async (transaction) => {
+    await DetallePedido.destroy({ where: { pedido_id, es_regalo: 1 }, transaction });
+    await pedido.update({ cliente_id: cliente.id }, { transaction });
+  });
+  await _recalcularTotal(pedido_id);
+  emitir('restaurante:actualizar', { tipo: 'pedido_items' });
+  return obtener(pedido_id);
+}
+
+function _mensajeRegaloNoDisponible(r) {
+  switch (r.motivo) {
+    case 'inactivo': return 'El regalo de cumpleaños no está activo';
+    case 'sin_fecha_nacimiento': return 'El cliente no tiene fecha de nacimiento registrada';
+    case 'fuera_de_ventana': return 'El cliente no está en su ventana de cumpleaños';
+    case 'ya_canjeado': return 'El cliente ya canjeó su regalo de cumpleaños este año';
+    case 'sin_nivel': return 'Los puntos del cliente no alcanzan para ningún nivel de regalo';
+    case 'producto_no_disponible':
+      return `Productos del regalo no disponibles: ${(r.faltantes || []).join(', ')}`;
+    default: return 'El regalo de cumpleaños no está disponible';
+  }
+}
+
+async function aplicarRegaloCumple(pedido_id, alcance) {
+  const pedido = await _pedidoEditableRegalo(pedido_id, alcance);
+  if (!pedido.cliente_id) throw Object.assign(new Error('El pedido no tiene cliente'), { status: 400 });
+
+  await sequelize.transaction(async (transaction) => {
+    const existentes = await DetallePedido.count({ where: { pedido_id, es_regalo: 1 }, transaction });
+    if (existentes) throw Object.assign(new Error('El pedido ya tiene un regalo aplicado'), { status: 409 });
+    const r = await regaloDisponible({ cliente_id: pedido.cliente_id, sucursal_id: pedido.sucursal_id, puntos_canjear: 0, transaction });
+    if (!r.disponible) throw Object.assign(new Error(_mensajeRegaloNoDisponible(r)), { status: 409 });
+    for (const p of r.nivel.productos) {
+      await DetallePedido.create({
+        pedido_id, producto_id: p.producto_id, cantidad: p.cantidad, precio: 0, es_regalo: 1,
+      }, { transaction });
+    }
+  });
+
+  await _recalcularTotal(pedido_id);
+  if (pedido.estado_cocina === 'listo') await pedido.update({ estado_cocina: 'pendiente' });
+  emitir('restaurante:actualizar', { tipo: 'pedido_items' });
+  return obtener(pedido_id);
+}
+
+async function quitarRegaloCumple(pedido_id, alcance) {
+  const pedido = await _pedidoEditableRegalo(pedido_id, alcance);
+  const borradas = await DetallePedido.destroy({ where: { pedido_id, es_regalo: 1 } });
+  if (!borradas) throw Object.assign(new Error('El pedido no tiene regalo'), { status: 409 });
+  await _recalcularTotal(pedido_id);
+  emitir('restaurante:actualizar', { tipo: 'pedido_items' });
+  return obtener(pedido.id);
+}
+
 async function actualizarItem(pedido_id, item_id, { cantidad, nota, estado, peso }, alcance) {
   const pedido = await Pedido.findByPk(pedido_id);
   if (!pedido) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
   _verificarAlcance(pedido, alcance);
   const item = await DetallePedido.findOne({ where: { id: item_id, pedido_id } });
   if (!item) throw Object.assign(new Error('Item no encontrado'), { status: 404 });
+  if (item.es_regalo) throw Object.assign(new Error(MSG_LINEA_REGALO), { status: 409 });
 
   if (item.peso !== null && peso !== undefined) {
     const producto = await Producto.findByPk(item.producto_id);
@@ -1135,6 +1208,7 @@ async function eliminarItem(pedido_id, item_id, alcance) {
   if (pedido.estado !== 'pendiente') throw Object.assign(new Error('Pedido no modificable'), { status: 409 });
   const item = await DetallePedido.findOne({ where: { id: item_id, pedido_id } });
   if (!item) throw Object.assign(new Error('Item no encontrado'), { status: 404 });
+  if (item.es_regalo) throw Object.assign(new Error(MSG_LINEA_REGALO), { status: 409 });
   await item.destroy();
   await _recalcularTotal(pedido_id);
   emitir('restaurante:actualizar', { tipo: 'pedido_items' });
@@ -1256,6 +1330,7 @@ async function marcarEntregado(pedido_id, alcance) {
 
 module.exports = {
   listar, listarCocina, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem,
+  asignarCliente, aplicarRegaloCumple, quitarRegaloCumple,
   cobrar, cancelar, marcarListo, marcarEntregado,
   consultarEstadoPagoQr, cancelarPagoQr, procesarWebhookPagoQr, revertirPagosQrVencidos,
 };
