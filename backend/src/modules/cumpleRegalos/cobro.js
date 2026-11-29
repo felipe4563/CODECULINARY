@@ -56,7 +56,11 @@ async function _nivelVigente(pedido, lineasRegalo, puntosCanjear, transaction, b
     nombre: n.nombre,
     puntos_meta: Number(n.puntos_meta),
     activo: n.activo,
-    productos: (n.productos || []).map((p) => ({ producto_id: Number(p.producto_id), cantidad: Number(p.cantidad) })),
+    // regla.js: `productos` = fijos y `opciones` = grupo para elegir (una de ellas).
+    productos: (n.productos || []).filter((p) => !p.es_opcion)
+      .map((p) => ({ producto_id: Number(p.producto_id), cantidad: Number(p.cantidad) })),
+    opciones: (n.productos || []).filter((p) => p.es_opcion)
+      .map((p) => ({ producto_id: Number(p.producto_id), cantidad: Number(p.cantidad) })),
   })), (Number(cliente.puntos) || 0) - puntosCanjear, _lineasPuras(lineasRegalo));
   return { nivel: elegido, anio };
 }

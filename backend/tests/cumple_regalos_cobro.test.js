@@ -23,6 +23,7 @@ describe('Cobro con regalo de cumpleaños', () => {
   const ts = Date.now();
   const previos = {};
   const clientes = [];
+  const productosExtra = [];
   const auth = () => ({ Authorization: `Bearer ${token}` });
   const anio = Number(hoyBolivia().slice(0, 4));
 
@@ -35,13 +36,13 @@ describe('Cobro con regalo de cumpleaños', () => {
     return c;
   };
   // Pedido de mesa/llevar abierto con un Plato y el regalo aplicado (nivel 1000).
-  const pedidoConRegalo = async (cliente) => {
+  const pedidoConRegalo = async (cliente, cuerpo = {}) => {
     const p = await Pedido.create({
       sucursal_id: suc.id, usuario_id: usuario.id, sesion_caja_id: sesion.id, tipo: 'llevar', estado: 'pendiente', cliente_id: cliente.id,
     });
     const item = await request(app).post(`/api/v1/ventas/${p.id}/items`).set(auth()).send({ producto_id: plato.id, cantidad: 1 });
     expect(item.status).toBe(201);
-    const reg = await request(app).post(`/api/v1/ventas/${p.id}/regalo-cumple`).set(auth());
+    const reg = await request(app).post(`/api/v1/ventas/${p.id}/regalo-cumple`).set(auth()).send(cuerpo);
     expect(reg.status).toBe(200);
     return p;
   };
@@ -98,7 +99,7 @@ describe('Cobro con regalo de cumpleaños', () => {
     await CumpleNivel.destroy({ where: { id: [n200.id, n1000.id] } });
     await Cliente.destroy({ where: { id: clientes.map((c) => c.id) } });
     await Usuario.destroy({ where: { id: usuario.id } });
-    await Producto.destroy({ where: { id: [plato.id, torta.id, carne.id] } });
+    await Producto.destroy({ where: { id: [plato.id, torta.id, carne.id, ...productosExtra] } });
     await Categoria.destroy({ where: { sucursal_id: suc.id } });
     await Sucursal.destroy({ where: { id: suc.id } });
     for (const k of CLAVES) {
@@ -380,5 +381,81 @@ describe('Cobro con regalo de cumpleaños', () => {
     expect((await lineas(id)).filter((l) => l.es_regalo)).toHaveLength(0);
     expect((await Pedido.findByPk(id)).puntos_regalo).toBe(0);
     expect(await puntosDe(c)).toBe(150);
+  });
+  // El nivel 1000 suma un grupo para elegir: Vino 40 o Cerveza 15 (×1).
+  describe('nivel con opciones a elegir', () => {
+    let vino, cerveza;
+
+    beforeAll(async () => {
+      vino = await Producto.create({ sucursal_id: suc.id, categoria_id: cat.id, nombre: 'Vino', precio: 40, stock: null });
+      cerveza = await Producto.create({ sucursal_id: suc.id, categoria_id: cat.id, nombre: 'Cerveza', precio: 15, stock: null });
+      productosExtra.push(vino.id, cerveza.id);
+      await CumpleNivelProducto.create({ nivel_id: n1000.id, producto_id: vino.id, cantidad: 1, es_opcion: true });
+      await CumpleNivelProducto.create({ nivel_id: n1000.id, producto_id: cerveza.id, cantidad: 1, es_opcion: true });
+    });
+
+    afterAll(async () => {
+      await CumpleNivelProducto.destroy({ where: { nivel_id: n1000.id, producto_id: [vino.id, cerveza.id] } });
+    });
+
+    it('Vino aplicado con el nivel vigente → canje y Vino gratis', async () => {
+      const c = await nuevoCliente(1000);
+      const p = await pedidoConRegalo(c, { opcion_producto_id: vino.id });
+      const res = await cobrar(p, { monto_recibido: 50, total_esperado: 50 });
+      expect(res.status).toBe(200);
+      const ped = await Pedido.findByPk(p.id);
+      expect(Number(ped.total)).toBe(50);
+      expect(ped.puntos_regalo).toBe(1000);
+      const regalo = (await lineas(p.id)).filter((l) => l.es_regalo);
+      expect(regalo).toHaveLength(3);
+      const vinoLinea = regalo.find((l) => l.producto_id === vino.id);
+      expect(vinoLinea.cantidad).toBe(1);
+      expect(Number(vinoLinea.precio)).toBe(0);
+      expect((await CumpleRegaloCanjeado.findOne({ where: { cliente_id: c.id, anio_cumple: anio } })).nivel_id).toBe(n1000.id);
+      expect(await puntosDe(c)).toBe(1000 - 1000 + 50);
+    });
+
+    it('canje en Bs que baja al nivel 200 → el Vino se cobra a precio normal', async () => {
+      const c = await nuevoCliente(1000);
+      const p = await pedidoConRegalo(c, { opcion_producto_id: vino.id });
+      // 50 + Torta 30 + Carne 45 + Vino 40 = 165; − 300 pts × 0,10 = 135
+      const res = await cobrar(p, { monto_recibido: 135, puntos_canjear: 300, total_esperado: 165 });
+      expect(res.status).toBe(200);
+      const ped = await Pedido.findByPk(p.id);
+      expect(Number(ped.total)).toBe(165);
+      expect(ped.puntos_regalo).toBe(200);
+      const ls = await lineas(p.id);
+      const regalo = ls.filter((l) => l.es_regalo);
+      expect(regalo).toHaveLength(1);
+      expect(regalo[0].producto_id).toBe(torta.id);
+      const vinoCobrado = ls.find((l) => !l.es_regalo && l.producto_id === vino.id);
+      expect(Number(vinoCobrado.precio)).toBe(40);
+      expect(vinoCobrado.nota).toContain('[regalo-ajuste]');
+      expect((await CumpleRegaloCanjeado.findOne({ where: { cliente_id: c.id, anio_cumple: anio } })).nivel_id).toBe(n200.id);
+    });
+
+    it('crearCompleta con nivel con opciones: sin opción válida ignora el regalo; con Vino lo aplica', async () => {
+      const base = {
+        tipo: 'llevar', metodo_pago: 'efectivo', monto_recibido: 50, sesion_caja_id: sesion.id,
+        items: [{ producto_id: plato.id, cantidad: 1 }], aplicar_regalo_cumple: true,
+      };
+      const c1 = await nuevoCliente(1000);
+      const sin = await request(app).post('/api/v1/ventas/completa').set(auth()).send({ ...base, cliente_id: c1.id });
+      expect(sin.status).toBe(201);
+      expect((await lineas(sin.body.datos.id)).filter((l) => l.es_regalo)).toHaveLength(0);
+      const fuera = await request(app).post('/api/v1/ventas/completa').set(auth())
+        .send({ ...base, cliente_id: c1.id, regalo_opcion_producto_id: plato.id });
+      expect(fuera.status).toBe(201);
+      expect((await lineas(fuera.body.datos.id)).filter((l) => l.es_regalo)).toHaveLength(0);
+
+      const c2 = await nuevoCliente(1000);
+      const con = await request(app).post('/api/v1/ventas/completa').set(auth())
+        .send({ ...base, cliente_id: c2.id, regalo_opcion_producto_id: vino.id });
+      expect(con.status).toBe(201);
+      const regalo = (await lineas(con.body.datos.id)).filter((l) => l.es_regalo);
+      expect(regalo).toHaveLength(3);
+      expect(regalo.some((l) => l.producto_id === vino.id)).toBe(true);
+      expect((await Pedido.findByPk(con.body.datos.id)).puntos_regalo).toBe(1000);
+    });
   });
 });

@@ -27,6 +27,7 @@ describe('API de regalo de cumpleaños por niveles', () => {
   const previos = {};
   const clientes = [];
   const pedidos = [];
+  const extras = [];
 
   const auth = () => ({ Authorization: `Bearer ${token}` });
   const nuevoCliente = async (extra) => {
@@ -70,7 +71,7 @@ describe('API de regalo de cumpleaños por niveles', () => {
     await CumpleNivel.destroy({ where: { id: ids } });
     await Cliente.destroy({ where: { id: clientes.map((c) => c.id) } });
     await Usuario.destroy({ where: { id: usuario.id } });
-    await Producto.destroy({ where: { id: [prodA.id, prodB.id] } });
+    await Producto.destroy({ where: { id: [prodA.id, prodB.id, ...extras] } });
     await Categoria.destroy({ where: { sucursal_id: [sucA.id, sucB.id] } });
     await Sucursal.destroy({ where: { id: [sucA.id, sucB.id] } });
     for (const k of CLAVES) {
@@ -217,6 +218,106 @@ describe('API de regalo de cumpleaños por niveles', () => {
       } finally {
         await setConfig('cumple_regalo_activo', 'true');
       }
+    });
+  });
+  describe('opciones a elegir', () => {
+    let vino, cerveza, torta, nivelOp;
+    const enDosDias = () => `1990${sumarDias(hoyBolivia(), 2).slice(4)}`;
+    const crear = (body) => request(app).post('/api/v1/cumple-regalos/niveles').set(auth()).send(body);
+
+    beforeAll(async () => {
+      torta = await Producto.create({ sucursal_id: sucA.id, categoria_id: catA.id, nombre: 'Torta Op', precio: 30, stock: 0 });
+      vino = await Producto.create({ sucursal_id: sucA.id, categoria_id: catA.id, nombre: 'Vino Op', precio: 40, stock: 0 });
+      cerveza = await Producto.create({ sucursal_id: sucA.id, categoria_id: catA.id, nombre: 'Cerveza Op', precio: 15, stock: 0 });
+      extras.push(torta.id, vino.id, cerveza.id);
+    });
+
+    it('crea un nivel con opciones → 201 y GET /niveles las devuelve aparte de los fijos', async () => {
+      const res = await crear({
+        nombre: 'Platino', puntos_meta: 5000,
+        productos: [{ producto_id: torta.id, cantidad: 1 }],
+        opciones: [{ producto_id: vino.id, cantidad: 1 }, { producto_id: cerveza.id, cantidad: 2 }],
+      });
+      expect(res.status).toBe(201);
+      expect(res.body.datos.productos.map((p) => p.producto_id)).toEqual([torta.id]);
+      expect(res.body.datos.opciones.map((p) => p.producto_id).sort()).toEqual([vino.id, cerveza.id].sort());
+      nivelOp = res.body.datos;
+
+      const lista = await request(app).get('/api/v1/cumple-regalos/niveles').set(auth());
+      const n = lista.body.datos.find((x) => x.id === nivelOp.id);
+      expect(n.productos).toHaveLength(1);
+      expect(n.productos[0].producto_id).toBe(torta.id);
+      expect(n.opciones).toHaveLength(2);
+      expect(n.opciones.find((o) => o.producto_id === cerveza.id).cantidad).toBe(2);
+      const sinOpciones = lista.body.datos.find((x) => x.id !== nivelOp.id);
+      expect(sinOpciones.opciones).toEqual([]);
+    });
+
+    it('opciones con una sola → 400', async () => {
+      const res = await crear({
+        nombre: 'Una', puntos_meta: 5100,
+        productos: [{ producto_id: torta.id, cantidad: 1 }], opciones: [{ producto_id: vino.id, cantidad: 1 }],
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.mensaje).toBe('El grupo para elegir necesita al menos 2 opciones');
+    });
+
+    it('producto repetido entre fijo y opción → 400', async () => {
+      const res = await crear({
+        nombre: 'Rep', puntos_meta: 5200,
+        productos: [{ producto_id: vino.id, cantidad: 1 }],
+        opciones: [{ producto_id: vino.id, cantidad: 1 }, { producto_id: cerveza.id, cantidad: 1 }],
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.mensaje).toBe('Un producto no puede repetirse en el mismo nivel');
+    });
+
+    it('opción de otra sucursal → 400', async () => {
+      const res = await crear({
+        nombre: 'Ajena', puntos_meta: 5300,
+        productos: [{ producto_id: torta.id, cantidad: 1 }],
+        opciones: [{ producto_id: vino.id, cantidad: 1 }, { producto_id: prodB.id, cantidad: 1 }],
+      });
+      expect(res.status).toBe(400);
+    });
+
+    it('/disponible devuelve las opciones con disponible', async () => {
+      const c = await nuevoCliente({ puntos: 6000, fecha_nacimiento: enDosDias() });
+      await Producto.update({ disponible_hoy: 0 }, { where: { id: cerveza.id } });
+      try {
+        const res = await request(app).get(`/api/v1/cumple-regalos/disponible?cliente_id=${c.id}`).set(auth());
+        expect(res.body.datos.disponible).toBe(true);
+        expect(res.body.datos.nivel.id).toBe(nivelOp.id);
+        expect(res.body.datos.nivel.productos).toEqual([{ producto_id: torta.id, nombre: 'Torta Op', cantidad: 1, precio: 30 }]);
+        const porId = Object.fromEntries(res.body.datos.nivel.opciones.map((o) => [o.producto_id, o]));
+        expect(porId[vino.id]).toEqual({ producto_id: vino.id, nombre: 'Vino Op', cantidad: 1, precio: 40, disponible: true });
+        expect(porId[cerveza.id]).toMatchObject({ cantidad: 2, disponible: false });
+      } finally {
+        await Producto.update({ disponible_hoy: 1 }, { where: { id: cerveza.id } });
+      }
+    });
+
+    it('ninguna opción vendible hoy → producto_no_disponible con las opciones como faltantes', async () => {
+      const c = await nuevoCliente({ puntos: 6000, fecha_nacimiento: enDosDias() });
+      await Producto.update({ disponible_hoy: 0 }, { where: { id: [vino.id, cerveza.id] } });
+      try {
+        const res = await request(app).get(`/api/v1/cumple-regalos/disponible?cliente_id=${c.id}`).set(auth());
+        expect(res.body.datos).toMatchObject({ disponible: false, motivo: 'producto_no_disponible' });
+        expect(res.body.datos.faltantes.sort()).toEqual(['Cerveza Op', 'Vino Op']);
+      } finally {
+        await Producto.update({ disponible_hoy: 1 }, { where: { id: [vino.id, cerveza.id] } });
+      }
+    });
+
+    it('PUT reemplaza fijos y opciones', async () => {
+      const res = await request(app).put(`/api/v1/cumple-regalos/niveles/${nivelOp.id}`).set(auth())
+        .send({ productos: [], opciones: [{ producto_id: torta.id, cantidad: 1 }, { producto_id: vino.id, cantidad: 1 }] });
+      expect(res.status).toBe(200);
+      expect(res.body.datos.productos).toEqual([]);
+      expect(res.body.datos.opciones.map((o) => o.producto_id).sort()).toEqual([torta.id, vino.id].sort());
+      const sinNada = await request(app).put(`/api/v1/cumple-regalos/niveles/${nivelOp.id}`).set(auth())
+        .send({ productos: [], opciones: [] });
+      expect(sinNada.status).toBe(400);
     });
   });
 });

@@ -19,6 +19,8 @@ describe('Pedido: asignar cliente y regalo de cumpleaños', () => {
   const previos = {};
   const clientes = [];
   const pedidos = [];
+  const nivelesExtra = [];
+  const productosExtra = [];
   const auth = () => ({ Authorization: `Bearer ${token}` });
   const nuevoCliente = async (extra = {}) => {
     const c = await Cliente.create({
@@ -66,11 +68,11 @@ describe('Pedido: asignar cliente y regalo de cumpleaños', () => {
     await CumpleRegaloCanjeado.destroy({ where: { cliente_id: clientes.map((c) => c.id) } });
     await DetallePedido.destroy({ where: { pedido_id: pedidos } });
     await Pedido.destroy({ where: { id: pedidos } });
-    await CumpleNivelProducto.destroy({ where: { nivel_id: nivel.id } });
-    await CumpleNivel.destroy({ where: { id: nivel.id } });
+    await CumpleNivelProducto.destroy({ where: { nivel_id: [nivel.id, ...nivelesExtra] } });
+    await CumpleNivel.destroy({ where: { id: [nivel.id, ...nivelesExtra] } });
     await Cliente.destroy({ where: { id: clientes.map((c) => c.id) } });
     await Usuario.destroy({ where: { id: usuario.id } });
-    await Producto.destroy({ where: { id: [prodRegalo.id, prodNormal.id] } });
+    await Producto.destroy({ where: { id: [prodRegalo.id, prodNormal.id, ...productosExtra] } });
     await Categoria.destroy({ where: { sucursal_id: suc.id } });
     await Sucursal.destroy({ where: { id: suc.id } });
     for (const k of CLAVES) {
@@ -169,6 +171,70 @@ describe('Pedido: asignar cliente y regalo de cumpleaños', () => {
       const p3 = await nuevoPedido({ cliente_id: pobre.id });
       const res = await request(app).post(`/api/v1/ventas/${p3.id}/regalo-cumple`).set(auth());
       expect(res.status).toBe(409);
+    });
+  });
+  describe('nivel con opciones a elegir', () => {
+    let vino, cerveza, c, p;
+    const aplicar = (id, body) => request(app).post(`/api/v1/ventas/${id}/regalo-cumple`).set(auth()).send(body || {});
+
+    beforeAll(async () => {
+      vino = await Producto.create({ sucursal_id: suc.id, categoria_id: cat.id, nombre: 'Vino', precio: 40, stock: 0 });
+      cerveza = await Producto.create({ sucursal_id: suc.id, categoria_id: cat.id, nombre: 'Cerveza', precio: 15, stock: 0 });
+      productosExtra.push(vino.id, cerveza.id);
+      const n = await CumpleNivel.create({ sucursal_id: suc.id, nombre: 'Oro', puntos_meta: 1000 });
+      nivelesExtra.push(n.id);
+      await CumpleNivelProducto.create({ nivel_id: n.id, producto_id: prodRegalo.id, cantidad: 1 });
+      await CumpleNivelProducto.create({ nivel_id: n.id, producto_id: vino.id, cantidad: 1, es_opcion: true });
+      await CumpleNivelProducto.create({ nivel_id: n.id, producto_id: cerveza.id, cantidad: 2, es_opcion: true });
+      c = await nuevoCliente({ puntos: 1500 });
+      p = await nuevoPedido({ cliente_id: c.id });
+    });
+
+    it('aplicar sin opción → 400', async () => {
+      const res = await aplicar(p.id);
+      expect(res.status).toBe(400);
+      expect(res.body.mensaje).toBe('Elige una opción del regalo');
+      expect(await lineasRegalo(p.id)).toHaveLength(0);
+    });
+
+    it('con una opción fuera del grupo → 400', async () => {
+      const res = await aplicar(p.id, { opcion_producto_id: prodNormal.id });
+      expect(res.status).toBe(400);
+      expect(res.body.mensaje).toBe('Esa opción no está disponible en el regalo');
+      expect(await lineasRegalo(p.id)).toHaveLength(0);
+    });
+
+    it('con una opción del grupo no vendible hoy → 400', async () => {
+      await Producto.update({ disponible_hoy: 0 }, { where: { id: cerveza.id } });
+      try {
+        const res = await aplicar(p.id, { opcion_producto_id: cerveza.id });
+        expect(res.status).toBe(400);
+        expect(res.body.mensaje).toBe('Esa opción no está disponible en el regalo');
+      } finally {
+        await Producto.update({ disponible_hoy: 1 }, { where: { id: cerveza.id } });
+      }
+    });
+
+    it('con Vino → líneas fijas + Vino a Bs 0', async () => {
+      const res = await aplicar(p.id, { opcion_producto_id: vino.id });
+      expect(res.status).toBe(200);
+      const lineas = await lineasRegalo(p.id);
+      expect(lineas).toHaveLength(2);
+      const porProducto = Object.fromEntries(lineas.map((l) => [l.producto_id, l]));
+      expect(porProducto[prodRegalo.id].cantidad).toBe(1);
+      expect(porProducto[vino.id].cantidad).toBe(1);
+      expect(lineas.every((l) => Number(l.precio) === 0)).toBe(true);
+      expect(porProducto[cerveza.id]).toBeUndefined();
+    });
+
+    it('nivel sin opciones: opcion_producto_id se ignora', async () => {
+      const c2 = await nuevoCliente({ puntos: 500 });
+      const p2 = await nuevoPedido({ cliente_id: c2.id });
+      const res = await aplicar(p2.id, { opcion_producto_id: vino.id });
+      expect(res.status).toBe(200);
+      const lineas = await lineasRegalo(p2.id);
+      expect(lineas).toHaveLength(1);
+      expect(lineas[0].producto_id).toBe(prodRegalo.id);
     });
   });
 });

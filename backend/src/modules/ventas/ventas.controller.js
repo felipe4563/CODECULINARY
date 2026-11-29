@@ -74,7 +74,7 @@ async function asignarCliente(req, res, next) {
 }
 
 async function aplicarRegaloCumple(req, res, next) {
-  try { res.json({ ok: true, datos: await svc.aplicarRegaloCumple(req.params.id, _alcance(req)) }); }
+  try { res.json({ ok: true, datos: await svc.aplicarRegaloCumple(req.params.id, { opcion_producto_id: (req.body || {}).opcion_producto_id }, _alcance(req)) }); }
   catch (err) { next(err); }
 }
 

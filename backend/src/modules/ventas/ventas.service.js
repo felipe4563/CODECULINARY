@@ -1053,7 +1053,7 @@ async function procesarWebhookPagoQr({ event, order_id }) {
   }
 }
 
-async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente, tipo_documento, notas, items, metodo_pago, monto_recibido, descuento = 0, propina = 0, sesion_caja_id, usuario_id, cliente_id, puntos_canjear = 0, cupon_codigo, mesa_sesion_id = null, origen = 'staff', direccion_entrega = null, telefono_cliente = null, origen_app = null, qr_confirmado = false, aplicar_regalo_cumple = false }) {
+async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente, tipo_documento, notas, items, metodo_pago, monto_recibido, descuento = 0, propina = 0, sesion_caja_id, usuario_id, cliente_id, puntos_canjear = 0, cupon_codigo, mesa_sesion_id = null, origen = 'staff', direccion_entrega = null, telefono_cliente = null, origen_app = null, qr_confirmado = false, aplicar_regalo_cumple = false, regalo_opcion_producto_id = null }) {
   if (!sesion_caja_id) {
     throw Object.assign(new Error('No hay caja abierta. Abre la caja antes de crear una orden.'), { status: 409 });
   }
@@ -1111,12 +1111,14 @@ async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente,
   // Venta rápida: el frontend manda el flag solo si mostró el aviso del
   // regalo. Si ya no está disponible se ignora (sin error). Las líneas van a
   // Bs 0 y el cobro las resuelve como cualquier pedido (_finalizarVenta).
+  // Un nivel con grupo para elegir sin una opción válida también se ignora.
   let conRegalo = false;
   if (aplicar_regalo_cumple && cliente_id) {
     const r = await regaloDisponible({ cliente_id, sucursal_id, puntos_canjear: puntosEfectivos });
-    if (r.disponible) {
+    const lineasRegalo = r.disponible ? _lineasDelRegalo(r.nivel, regalo_opcion_producto_id) : null;
+    if (lineasRegalo) {
       conRegalo = true;
-      for (const prod of r.nivel.productos) {
+      for (const prod of lineasRegalo) {
         productos.push({ item: { producto_id: prod.producto_id }, linea: { cantidad: prod.cantidad, precio: 0, peso: null }, esRegalo: true });
       }
     }
@@ -1319,7 +1321,27 @@ async function _bloquearPedidoEditable(pedido_id, alcance, transaction) {
   return pedido;
 }
 
-async function aplicarRegaloCumple(pedido_id, alcance) {
+// Opción del grupo para elegir que corresponde a `opcionId`. Sin grupo no hay
+// nada que elegir ({ opcion: null }). Con grupo: `motivo: 'sin_opcion'` si no
+// vino el id, `'opcion_invalida'` si no es una opción vendible hoy.
+function _opcionElegida(nivel, opcionId) {
+  const opciones = nivel.opciones || [];
+  if (!opciones.length) return { opcion: null };
+  if (opcionId === undefined || opcionId === null || opcionId === '') return { motivo: 'sin_opcion' };
+  const id = Number(opcionId);
+  const opcion = opciones.find((o) => o.disponible && o.producto_id === id);
+  return opcion ? { opcion } : { motivo: 'opcion_invalida' };
+}
+
+// Productos a crear como regalo: los fijos más la opción elegida (si hay
+// grupo). null si el nivel tiene grupo y no hay una opción válida.
+function _lineasDelRegalo(nivel, opcionId) {
+  const { opcion, motivo } = _opcionElegida(nivel, opcionId);
+  if (motivo) return null;
+  return opcion ? [...nivel.productos, opcion] : nivel.productos;
+}
+
+async function aplicarRegaloCumple(pedido_id, { opcion_producto_id } = {}, alcance) {
   const pedido = await sequelize.transaction(async (transaction) => {
     const p = await _bloquearPedidoEditable(pedido_id, alcance, transaction);
     if (!p.cliente_id) throw Object.assign(new Error('El pedido no tiene cliente'), { status: 400 });
@@ -1327,7 +1349,10 @@ async function aplicarRegaloCumple(pedido_id, alcance) {
     if (existentes) throw Object.assign(new Error('El pedido ya tiene un regalo aplicado'), { status: 409 });
     const r = await regaloDisponible({ cliente_id: p.cliente_id, sucursal_id: p.sucursal_id, puntos_canjear: 0, transaction });
     if (!r.disponible) throw Object.assign(new Error(_mensajeRegaloNoDisponible(r)), { status: 409 });
-    for (const prod of r.nivel.productos) {
+    const { motivo } = _opcionElegida(r.nivel, opcion_producto_id);
+    if (motivo === 'sin_opcion') throw Object.assign(new Error('Elige una opción del regalo'), { status: 400 });
+    if (motivo) throw Object.assign(new Error('Esa opción no está disponible en el regalo'), { status: 400 });
+    for (const prod of _lineasDelRegalo(r.nivel, opcion_producto_id)) {
       await DetallePedido.create({
         pedido_id, producto_id: prod.producto_id, cantidad: prod.cantidad, precio: 0, es_regalo: 1,
       }, { transaction });
