@@ -658,16 +658,25 @@ const servidorLocal = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && pathname === '/imprimir/cierre') {
+    let datos;
     try {
-      const datos = await leerCuerpo(req);
-      await imprimirCierre(datos, 'local');
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true }));
+      datos = await leerCuerpo(req);
     } catch (err) {
       console.error('[' + ts() + '] ERROR cierre (local): ' + err.message);
-      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, mensaje: err.message }));
+      return;
     }
+    // Se contesta apenas se recibe y se imprime después: un cierre largo
+    // tarda más que lo que el navegador espera al agente (1,5 s) y, si se
+    // esperaba a terminar de imprimir, el navegador lo daba por caído y
+    // mandaba además el ticket HTML de respaldo (que en un driver "solo
+    // texto" sale ilegible).
+    res.writeHead(202, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, recibido: true }));
+    imprimirCierre(datos, 'local').catch((err) => {
+      console.error('[' + ts() + '] ERROR cierre (local): ' + err.message);
+    });
     return;
   }
 
