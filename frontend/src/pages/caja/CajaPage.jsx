@@ -4,14 +4,14 @@ import socket from '../../socket';
 import {
   Wallet, Plus, X, AlertCircle, RefreshCw, CheckCircle2,
   TrendingUp, TrendingDown, DollarSign, ReceiptText, Clock,
-  History, Eye, Loader2, User, Landmark,
+  History, Eye, Loader2, User, Landmark, Printer,
 } from 'lucide-react';
 import {
   getEstadoCajas, getSesiones, getSesion, abrirCaja, cerrarCaja,
   getReporte, registrarGasto, getGastos,
 } from '../../api/caja';
 import { getSucursales } from '../../api/sucursales';
-import { imprimirCierreLocal, reimprimirConFallback } from '../../utils/impresionLocal';
+import { imprimirCierreLocal, imprimirCierreNavegador, reimprimirConFallback } from '../../utils/impresionLocal';
 import { reimprimirVenta } from '../../api/ventas';
 import { getConfiguracion } from '../../api/configuracion';
 import { usePermisos } from '../../hooks/usePermisos';
@@ -826,11 +826,40 @@ function ModalGasto({ sesionId, onClose, onExito }) {
 
 /* ─── Modal Reporte Final ───────────────────────────────────────────────── */
 
+const METODOS_PAGO = {
+  efectivo:    { label: 'Efectivo',           punto: 'bg-green-500',  barra: 'bg-green-500',  badge: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' },
+  qr:          { label: 'QR / Transferencia', punto: 'bg-blue-500',   barra: 'bg-blue-500',   badge: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' },
+  app_externa: { label: 'Pagado en app',      punto: 'bg-purple-500', barra: 'bg-purple-500', badge: 'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400' },
+};
+
+function bs(n) {
+  return `Bs ${parseFloat(n ?? 0).toFixed(2)}`;
+}
+
+function duracionEntre(desde, hasta) {
+  if (!desde || !hasta) return '';
+  const diff = new Date(hasta).getTime() - new Date(desde).getTime();
+  const d = Math.floor(diff / 86400000);
+  const h = Math.floor((diff % 86400000) / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  if (d > 0) return `${d}d ${h}h`;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function etiquetaPedido(p) {
+  if (p.mesa?.nombre) return p.mesa.nombre;
+  if (p.tipo === 'llevar') return p.numero_llevar ? `Para llevar #${p.numero_llevar}` : 'Para llevar';
+  if (p.tipo === 'delivery') return 'Delivery';
+  return p.nombre_cliente || 'Sin mesa';
+}
+
 function ModalReporte({ reporte, config = {}, onClose }) {
   const { sesion, ventas_por_metodo = [], pedidos = [], efectivo_esperado } = reporte;
 
   const [reimprimiendoId, setReimprimiendoId] = useState(null);
   const [errorReimprimirId, setErrorReimprimirId] = useState(null);
+  // null | 'enviando' | 'enviado' | 'sin_agente' | 'error'
+  const [impresion, setImpresion] = useState(null);
 
   async function reimprimir(pedidoId) {
     setReimprimiendoId(pedidoId);
@@ -845,140 +874,237 @@ function ModalReporte({ reporte, config = {}, onClose }) {
     }
   }
 
+  async function imprimirResumen() {
+    setImpresion('enviando');
+    const r = await imprimirCierreLocal(reporte, config);
+    setImpresion(r.estado);
+  }
+
   const totalEfectivo = ventas_por_metodo.find(v => v.metodo_pago === 'efectivo');
-  const totalQR       = ventas_por_metodo.find(v => v.metodo_pago === 'qr');
-  const totalApp      = ventas_por_metodo.find(v => v.metodo_pago === 'app_externa');
   const totalVentas   = parseFloat(sesion.total_ventas);
   const totalGastos   = parseFloat(sesion.total_gastos);
   const apertura      = parseFloat(sesion.monto_apertura);
   const cierre        = parseFloat(sesion.monto_cierre ?? 0);
   const diferencia    = parseFloat(sesion.diferencia ?? 0);
+  const ventasEfectivo = parseFloat(totalEfectivo?.total ?? 0);
+  const gastos        = sesion.gastos ?? [];
+
+  // Efectivo y QR siempre se muestran (aunque estén en 0); el resto solo si hubo.
+  const metodos = Object.keys(METODOS_PAGO)
+    .map(clave => {
+      const v = ventas_por_metodo.find(x => x.metodo_pago === clave);
+      return { clave, ...METODOS_PAGO[clave], total: parseFloat(v?.total ?? 0), cantidad: Number(v?.cantidad ?? 0) };
+    })
+    .filter(m => m.clave !== 'app_externa' || m.cantidad > 0);
+
+  const cuadra = Math.abs(diferencia) < 0.01;
+  const estadoDiferencia = cuadra ? 'Cuadra' : diferencia > 0 ? 'Sobrante' : 'Faltante';
 
   return (
-    <Modal titulo="Reporte de Cierre de Caja" onClose={onClose} ancho="max-w-lg">
-      <div className="space-y-4">
-        <div className="flex flex-col items-center gap-2 py-2">
-          <CheckCircle2 className="w-12 h-12 text-green-500" />
-          <p className="font-bold text-foreground">Caja cerrada</p>
-          <p className="text-xs text-muted-foreground text-center">
-            {new Date(sesion.abierto_en).toLocaleString('es-BO')}
-            {' → '}
-            {new Date(sesion.cerrado_en).toLocaleString('es-BO')}
-          </p>
-        </div>
-
-        <div className="bg-muted rounded-xl p-4 space-y-2">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Resumen de ventas</p>
-          <div className="flex justify-between text-sm text-foreground">
-            <span>Total pedidos completados</span>
-            <span className="font-medium">{pedidos.length}</span>
-          </div>
-          <div className="flex justify-between text-sm text-foreground">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-green-500" /> Efectivo
-            </span>
-            <span className="font-medium">
-              Bs {parseFloat(totalEfectivo?.total ?? 0).toFixed(2)}
-              <span className="text-xs text-muted-foreground ml-1">({totalEfectivo?.cantidad ?? 0} órdenes)</span>
-            </span>
-          </div>
-          <div className="flex justify-between text-sm text-foreground">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-blue-500" /> QR / Transferencia
-            </span>
-            <span className="font-medium">
-              Bs {parseFloat(totalQR?.total ?? 0).toFixed(2)}
-              <span className="text-xs text-muted-foreground ml-1">({totalQR?.cantidad ?? 0} órdenes)</span>
-            </span>
-          </div>
-          {totalApp && (
-          <div className="flex justify-between text-sm text-foreground">
-            <span className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-purple-500" /> Pagado en app
-            </span>
-            <span className="font-medium">
-              Bs {parseFloat(totalApp?.total ?? 0).toFixed(2)}
-              <span className="text-xs text-muted-foreground ml-1">({totalApp?.cantidad ?? 0} órdenes)</span>
-            </span>
-          </div>
-          )}
-          <div className="border-t border-border pt-2 flex justify-between font-bold text-foreground">
-            <span>Total ventas</span>
-            <span>Bs {totalVentas.toFixed(2)}</span>
+    <Modal titulo="Reporte de Cierre de Caja" onClose={onClose} ancho="max-w-xl">
+      <div className="space-y-5">
+        {/* Encabezado */}
+        <div className="flex items-center gap-3 rounded-xl border border-green-200 dark:border-green-900/50 bg-green-50 dark:bg-green-900/20 px-4 py-3">
+          <CheckCircle2 className="w-9 h-9 text-green-500 shrink-0" />
+          <div className="min-w-0">
+            <p className="font-bold text-foreground">Caja cerrada</p>
+            <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-0.5">
+              {sesion.usuario?.nombre && (
+                <span className="flex items-center gap-1"><User className="w-3 h-3" />{sesion.usuario.nombre}</span>
+              )}
+              <span className="flex items-center gap-1">
+                <Clock className="w-3 h-3" />
+                {fmtHora(sesion.abierto_en)} → {fmtHora(sesion.cerrado_en)}
+              </span>
+              {duracionEntre(sesion.abierto_en, sesion.cerrado_en) && (
+                <span>({duracionEntre(sesion.abierto_en, sesion.cerrado_en)})</span>
+              )}
+            </p>
           </div>
         </div>
 
-        <div className="bg-muted rounded-xl p-4 space-y-2">
-          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Arqueo de caja</p>
-          {[
-            { label: 'Monto apertura',    val: `Bs ${apertura.toFixed(2)}`,                      color: '' },
-            { label: 'Ventas efectivo',   val: `+Bs ${parseFloat(totalEfectivo?.total ?? 0).toFixed(2)}`, color: 'text-green-600' },
-            { label: 'Gastos',            val: `-Bs ${totalGastos.toFixed(2)}`,                   color: 'text-red-600' },
-            { label: 'Esperado en caja',  val: `Bs ${efectivo_esperado.toFixed(2)}`,              color: '' },
-            { label: 'Contado físicamente', val: `Bs ${cierre.toFixed(2)}`,                       color: '' },
-          ].map(({ label, val, color }) => (
-            <div key={label} className="flex justify-between text-sm text-foreground">
-              <span>{label}</span>
-              <span className={`font-medium ${color}`}>{val}</span>
+        {/* Indicadores */}
+        <div className="grid grid-cols-3 gap-3">
+          <div className="rounded-xl bg-muted px-3 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Total ventas</p>
+            <p className="mt-1 text-lg font-bold text-foreground tabular-nums">{bs(totalVentas)}</p>
+          </div>
+          <div className="rounded-xl bg-muted px-3 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Pedidos</p>
+            <p className="mt-1 text-lg font-bold text-foreground tabular-nums">{pedidos.length}</p>
+          </div>
+          <div className="rounded-xl bg-muted px-3 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{estadoDiferencia}</p>
+            <p className={`mt-1 text-lg font-bold tabular-nums ${diferenciaColor(diferencia)}`}>
+              {diferencia > 0 ? '+' : ''}{bs(diferencia)}
+            </p>
+          </div>
+        </div>
+
+        {/* Ventas por método */}
+        <section>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Ventas por método</p>
+          <div className="rounded-xl border border-border divide-y divide-border">
+            {metodos.map(m => {
+              const pct = totalVentas > 0 ? Math.round((m.total / totalVentas) * 100) : 0;
+              return (
+                <div key={m.clave} className="px-4 py-2.5">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="flex items-center gap-2 text-foreground">
+                      <span className={`w-2 h-2 rounded-full ${m.punto}`} />
+                      {m.label}
+                      <span className="text-xs text-muted-foreground">
+                        {m.cantidad} {m.cantidad === 1 ? 'orden' : 'órdenes'}
+                      </span>
+                    </span>
+                    <span className="font-semibold text-foreground tabular-nums">{bs(m.total)}</span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 rounded-full bg-muted overflow-hidden">
+                    <div className={`h-full rounded-full ${m.barra}`} style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Arqueo */}
+        <section>
+          <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Arqueo de efectivo</p>
+          <div className="rounded-xl border border-border px-4 py-3 space-y-1.5 text-sm">
+            <div className="flex justify-between text-foreground">
+              <span>Monto apertura</span>
+              <span className="tabular-nums">{bs(apertura)}</span>
             </div>
-          ))}
-          <div className={`flex justify-between font-bold text-base border-t border-border pt-2 ${diferenciaColor(diferencia)}`}>
-            <span>Diferencia</span>
-            <span>{diferencia >= 0 ? '+' : ''}Bs {diferencia.toFixed(2)}</span>
+            <div className="flex justify-between text-foreground">
+              <span>Ventas en efectivo</span>
+              <span className="tabular-nums text-green-600 dark:text-green-400">+{bs(ventasEfectivo)}</span>
+            </div>
+            <div className="flex justify-between text-foreground">
+              <span>Gastos</span>
+              <span className="tabular-nums text-red-600 dark:text-red-400">−{bs(totalGastos)}</span>
+            </div>
+            <div className="flex justify-between border-t border-border pt-1.5 font-medium text-foreground">
+              <span>Esperado en caja</span>
+              <span className="tabular-nums">{bs(efectivo_esperado)}</span>
+            </div>
+            <div className="flex justify-between font-medium text-foreground">
+              <span>Contado físicamente</span>
+              <span className="tabular-nums">{bs(cierre)}</span>
+            </div>
+            <div className={`flex justify-between items-center rounded-lg px-3 py-2 mt-1 font-bold ${
+              cuadra
+                ? 'bg-green-50 dark:bg-green-900/20'
+                : diferencia > 0 ? 'bg-blue-50 dark:bg-blue-900/20' : 'bg-red-50 dark:bg-red-900/20'
+            } ${diferenciaColor(diferencia)}`}>
+              <span>Diferencia · {estadoDiferencia}</span>
+              <span className="tabular-nums">{diferencia > 0 ? '+' : ''}{bs(diferencia)}</span>
+            </div>
           </div>
-        </div>
+        </section>
 
+        {/* Gastos */}
+        {gastos.length > 0 && (
+          <section>
+            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
+              Gastos del turno ({gastos.length})
+            </p>
+            <div className="rounded-xl border border-border divide-y divide-border">
+              {gastos.map(g => (
+                <div key={g.id} className="flex justify-between px-4 py-2 text-sm">
+                  <span className="text-foreground truncate pr-3">{g.descripcion}</span>
+                  <span className="tabular-nums text-red-600 dark:text-red-400 shrink-0">−{bs(g.monto)}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Pedidos */}
         {pedidos.length > 0 && (
-          <div>
+          <section>
             <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
               Pedidos del turno ({pedidos.length})
             </p>
-            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-              {pedidos.map(p => (
-                <div key={p.id} className="bg-muted rounded-lg px-3 py-2">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-foreground">
-                      #{p.id} · {p.mesa?.nombre ?? 'Mesa'}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${
-                        p.metodo_pago === 'efectivo'
-                          ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                          : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400'
-                      }`}>{p.metodo_pago}</span>
-                      <span className="font-semibold text-foreground">Bs {parseFloat(p.total).toFixed(2)}</span>
+            <div className="rounded-xl border border-border divide-y divide-border max-h-64 overflow-y-auto">
+              {pedidos.map(p => {
+                const metodo = METODOS_PAGO[p.metodo_pago];
+                return (
+                  <div key={p.id} className="px-3 py-2">
+                    <div className="flex items-center gap-3 text-sm">
+                      <span className="w-12 shrink-0 text-xs font-mono text-muted-foreground">#{p.id}</span>
+                      <span className="flex-1 min-w-0 truncate text-foreground">{etiquetaPedido(p)}</span>
+                      <span className="hidden sm:inline text-xs text-muted-foreground tabular-nums">
+                        {new Date(p.creado_en).toLocaleTimeString('es-BO', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                      <span className={`text-[11px] px-1.5 py-0.5 rounded font-medium ${metodo?.badge ?? 'bg-muted text-muted-foreground'}`}>
+                        {metodo?.label.split(' ')[0] ?? p.metodo_pago}
+                      </span>
+                      <span className="w-20 text-right font-semibold text-foreground tabular-nums">{bs(p.total)}</span>
                       <button
                         onClick={() => reimprimir(p.id)}
                         disabled={reimprimiendoId === p.id}
                         title="Reimprimir ticket"
-                        className="p-1 rounded-lg border border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-60"
+                        aria-label={`Reimprimir ticket del pedido ${p.id}`}
+                        className="p-1.5 rounded-lg text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors disabled:opacity-60"
                       >
-                        {reimprimiendoId === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '🖨'}
+                        {reimprimiendoId === p.id
+                          ? <Loader2 className="w-4 h-4 animate-spin" />
+                          : <Printer className="w-4 h-4" />}
                       </button>
                     </div>
+                    {errorReimprimirId === p.id && (
+                      <p className="text-right text-[11px] text-destructive mt-1">No se pudo reimprimir</p>
+                    )}
                   </div>
-                  {errorReimprimirId === p.id && (
-                    <p className="text-right text-[11px] text-destructive mt-1">No se pudo reimprimir</p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
-          </div>
+          </section>
         )}
 
-        <div className="flex gap-3">
-          <button
-            onClick={() => imprimirCierreLocal(reporte, config)}
-            className="flex-1 py-2.5 border border-border text-foreground hover:bg-accent hover:text-accent-foreground rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2"
-          >
-            🖨 Imprimir resumen
-          </button>
-          <button
-            onClick={onClose}
-            className="flex-1 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-sm font-semibold transition-colors"
-          >
-            Cerrar reporte
-          </button>
+        {/* Pie fijo */}
+        <div className="sticky -bottom-6 -mx-6 -mb-6 px-6 py-4 bg-card border-t border-border space-y-3">
+          {impresion === 'enviado' && (
+            <p className="flex items-center gap-2 text-sm text-green-600 dark:text-green-400">
+              <CheckCircle2 className="w-4 h-4" /> Enviado a la impresora.
+            </p>
+          )}
+          {(impresion === 'sin_agente' || impresion === 'error') && (
+            <div className="flex items-start gap-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              <div>
+                <p>
+                  {impresion === 'sin_agente'
+                    ? 'El agente de impresión no está abierto en esta PC. Ábrelo y vuelve a intentar.'
+                    : 'El agente no pudo imprimir. Revisa la impresora y vuelve a intentar.'}
+                </p>
+                <button
+                  onClick={() => imprimirCierreNavegador(reporte, config)}
+                  className="mt-1 text-xs font-semibold underline underline-offset-2"
+                >
+                  Imprimir desde el navegador
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="flex gap-3">
+            <button
+              onClick={imprimirResumen}
+              disabled={impresion === 'enviando'}
+              className="flex-1 py-2.5 border border-border text-foreground hover:bg-accent hover:text-accent-foreground rounded-xl text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {impresion === 'enviando'
+                ? <><Loader2 className="w-4 h-4 animate-spin" /> Imprimiendo...</>
+                : <><Printer className="w-4 h-4" /> {impresion === 'enviado' ? 'Imprimir otra vez' : 'Imprimir resumen'}</>}
+            </button>
+            <button
+              onClick={onClose}
+              className="flex-1 py-2.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl text-sm font-semibold transition-colors"
+            >
+              Cerrar reporte
+            </button>
+          </div>
         </div>
       </div>
     </Modal>
