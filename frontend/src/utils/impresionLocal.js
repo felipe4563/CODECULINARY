@@ -124,15 +124,28 @@ export function reimprimirConFallback(datosImpresion) {
 // Cierre de caja: acción manual del cajero en esta misma PC (a diferencia de
 // venta/cocina, no tiene respaldo por socket ni modo Bluetooth — cada cierre
 // es un evento único, no algo que otra caja necesite recibir como backup).
-// Mismo molde que imprimirLocal: intenta el agente local primero (ESC/POS
-// crudo — evita la corrupción que causaba imprimirla como página HTML
-// rasterizada vía window.print()) y cae al ticket HTML viejo si el agente no
-// está corriendo en esta PC.
-export function imprimirCierreLocal(reporte, config) {
+// Siempre va por el agente local (ESC/POS crudo). Ya NO cae solo al ticket
+// HTML: con drivers "Generic / Text Only" ese ticket sale desordenado, así
+// que si el agente no contesta se devuelve 'sin_agente' y la pantalla
+// ofrece el navegador como opción manual (imprimirCierreNavegador).
+// El timeout es largo porque los agentes anteriores a 1.1.5 recién
+// contestan después de terminar de imprimir; desde 1.1.5 contestan al toque.
+const TIMEOUT_CIERRE_MS = 10_000;
+
+export async function imprimirCierreLocal(reporte, config) {
   const base = `http://127.0.0.1:${PUERTO_AGENTE_LOCAL}`;
-  postConTimeout(`${base}/imprimir/cierre`, { reporte, config }).catch(() => {
-    imprimirTicketCierreCaja(reporte, config);
-  });
+  try {
+    const res = await postConTimeout(`${base}/imprimir/cierre`, { reporte, config }, TIMEOUT_CIERRE_MS);
+    if (res.ok) return { estado: 'enviado' };
+    const datos = await res.json().catch(() => ({}));
+    return { estado: 'error', mensaje: datos.mensaje };
+  } catch {
+    return { estado: 'sin_agente' };
+  }
+}
+
+export function imprimirCierreNavegador(reporte, config) {
+  imprimirTicketCierreCaja(reporte, config);
 }
 
 // Botón "Reconectar" del dashboard: le pide al agente de ESTA PC que corte y
