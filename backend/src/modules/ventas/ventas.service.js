@@ -6,7 +6,7 @@ const {
 const { emitir } = require('../../socket');
 const { ajustarStockSucursal } = require('../inventario/stock.service');
 const { ajustarStockInsumoSucursal } = require('../insumos/insumos.service');
-const codepayClient = require('../../integrations/codepay/codepay.client');
+const qrProveedores = require('../../integrations/qrProveedores');
 const { calcularPrecioPesable, redondearAMedio } = require('../../utils/precio');
 const { estaActivoHoy } = require('../../utils/disponibilidad');
 const { resolver: _resolverCupon } = require('../cupones/cupones.service');
@@ -348,12 +348,31 @@ async function _siguienteNumeroLlevar() {
 // ya se cobró o no (ver spec: estado_cocina es un eje separado de estado).
 // Ausencia de configuración se trata como 'digital' (mismo default que ya
 // usa TabFlujo.jsx en el frontend).
-// Cobro QR del POS: 'codepay' (QR dinámico, se confirma solo por webhook) o
+// Cobro QR del POS: 'codepay' (QR dinámico, se confirma solo por webhook),
 // 'manual' (QR propio del negocio; el cajero confirma viendo el comprobante,
-// así que la venta se completa directo como en efectivo). Ver migración 052.
-async function _qrPosManual() {
+// así que la venta se completa directo como en efectivo; migración 052) o
+// 'baneco' (QR dinámico del Banco Económico; migración 056). Sin fila =
+// 'codepay'.
+async function _modoQr() {
   const cfg = await Configuracion.findOne({ where: { clave: 'qr_pos_modo' } });
-  return cfg?.valor === 'manual';
+  return ['manual', 'baneco'].includes(cfg?.valor) ? cfg.valor : 'codepay';
+}
+
+// Proveedor del QR dinámico según el modo: solo 'baneco' usa el banco; con
+// 'manual' el autoservicio (que no tiene quién verifique) sigue con CodePay.
+function _proveedorQr(modo) {
+  return modo === 'baneco' ? 'baneco' : 'codepay';
+}
+
+// Se corta antes de crear o reservar nada si el servidor no tiene las
+// credenciales del proveedor elegido.
+function _verificarProveedorConfigurado(proveedor) {
+  if (!qrProveedores.estaConfigurado(proveedor)) {
+    throw Object.assign(
+      new Error('El cobro QR del Banco Económico no está configurado en el servidor'),
+      { status: 409 }
+    );
+  }
 }
 
 // Si el modo cambió a 'manual' mientras un POS tenía la config vieja en
@@ -716,11 +735,14 @@ async function _emitirImpresion(pedido, metodo_pago, cambio, sucursal_id, numero
 }
 
 /**
- * Genera un QR de cobro con CodePay para un pedido ya persistido (con su
- * total ya calculado) y deja el pedido en 'pendiente_pago' hasta que se
- * confirme (ver consultarEstadoPagoQr / procesarWebhookPagoQr).
+ * Genera un QR de cobro (CodePay o Banco Económico, según el modo actual)
+ * para un pedido ya persistido (con su total ya calculado) y deja el pedido
+ * en 'pendiente_pago' hasta que se confirme (ver consultarEstadoPagoQr /
+ * procesarWebhookPagoQr).
  */
 async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjear = 0, cupon_codigo, items, usuario_id } = {}) {
+  const proveedor = _proveedorQr(await _modoQr());
+  _verificarProveedorConfigurado(proveedor);
   const cfgFidelidad = await _configFidelidad();
 
   // Todo lo que se reserva antes de pedir el QR (regalo, puntos, cupón) se
@@ -829,24 +851,24 @@ async function iniciarPagoQr(pedido, { descuento = 0, propina = 0, puntos_canjea
     const cfg = await Configuracion.findOne({ where: { clave: 'nombre_negocio' } });
     const description = ((cfg && cfg.valor) || 'Venta').replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'Venta';
 
-    const respuesta = await codepayClient.generarQr({
-      order_id, amount: monto_neto, description, expires_at: expires_at.toISOString(),
+    const respuesta = await qrProveedores.obtener(proveedor).generar({
+      order_id, monto: monto_neto, descripcion: description, expires_at, sucursal_id: pedido.sucursal_id,
     });
 
     await sequelize.transaction(async (t) => {
       await PagoQr.create({
-        pedido_id: pedido.id, sucursal_id: pedido.sucursal_id, order_id,
+        pedido_id: pedido.id, sucursal_id: pedido.sucursal_id, order_id, proveedor,
         tx_id: respuesta.tx_id, estado: 'pendiente', estado_previo: estadoPrevio,
-        monto_neto, comision: respuesta.commission_amount, monto_total: respuesta.amount,
+        monto_neto, comision: respuesta.comision, monto_total: respuesta.monto_total,
         qr_code: respuesta.qr_code, expires_at,
       }, { transaction: t });
 
-      await pedido.update({ estado: 'pendiente_pago', metodo_pago: 'qr', qr_tipo: 'codepay', descuento, propina }, { transaction: t });
+      await pedido.update({ estado: 'pendiente_pago', metodo_pago: 'qr', qr_tipo: proveedor, descuento, propina }, { transaction: t });
     });
 
     return {
       qr_code: respuesta.qr_code, tx_id: respuesta.tx_id, expires_at,
-      monto_neto, comision: respuesta.commission_amount, monto_total: respuesta.amount,
+      monto_neto, comision: respuesta.comision, monto_total: respuesta.monto_total,
     };
   } catch (err) {
     await deshacerReservas();
@@ -1016,15 +1038,22 @@ async function consultarEstadoPagoQr(pedido_id, alcance) {
     return { estado: 'expirado', pedido: await obtener(pedido_id) };
   }
 
-  const estadoCodepay = await codepayClient.consultarEstado(pagoQr.tx_id);
+  // Se consulta con el proveedor con el que se generó el QR, aunque el modo
+  // del negocio haya cambiado mientras estaba abierto.
+  const { estado } = await qrProveedores.obtener(pagoQr.proveedor || 'codepay').consultar(pagoQr);
 
-  if (estadoCodepay.status === 'completed') {
+  if (estado === 'completado') {
     await _confirmarPagoQr(pagoQr);
     return { estado: 'completado', pedido: await obtener(pedido_id) };
   }
-  if (estadoCodepay.status === 'failed') {
+  if (estado === 'fallido') {
     await _revertirPagoQr(pagoQr, 'fallido');
     return { estado: 'fallido', pedido: await obtener(pedido_id) };
+  }
+  // QR anulado en el banco: ya no se puede pagar, se revierte como cancelado.
+  if (estado === 'anulado') {
+    await _revertirPagoQr(pagoQr, 'cancelado');
+    return { estado: 'cancelado', pedido: await obtener(pedido_id) };
   }
   return { estado: 'pendiente', pedido: await obtener(pedido_id) };
 }
@@ -1135,10 +1164,14 @@ async function crearCompleta({ tipo, mesa_id, nombre_cliente, documento_cliente,
 
   // QR propio (modo manual): el cajero ya vio el comprobante antes de enviar,
   // así que se completa directo como efectivo. Solo para ventas del staff —
-  // el autoservicio no tiene quién verifique y sigue siempre con CodePay.
-  const qrManual = metodo_pago === 'qr' && origen === 'staff' && await _qrPosManual();
+  // el autoservicio no tiene quién verifique y sigue con QR dinámico
+  // (CodePay, o el banco si el modo es 'baneco').
+  const modoQr = metodo_pago === 'qr' ? await _modoQr() : null;
+  const qrManual = metodo_pago === 'qr' && origen === 'staff' && modoQr === 'manual';
   const qrCodepay = metodo_pago === 'qr' && !qrManual;
   if (qrManual && !qr_confirmado) throw _errorQrSinConfirmar();
+  // Sin credenciales del banco: se corta antes de crear el pedido.
+  if (qrCodepay) _verificarProveedorConfigurado(_proveedorQr(modoQr));
 
   const numero_llevar = (tipo === 'llevar' || tipo === 'delivery') ? await _siguienteNumeroLlevar() : null;
   const estadoInicial = (qrCodepay || metodo_pago === 'diferido') ? 'pendiente' : 'completado';
@@ -1439,9 +1472,12 @@ async function cobrar(pedido_id, usuario_id, { metodo_pago, monto_recibido, desc
   }
 
   // Mismo criterio que crearCompleta: con QR propio el cajero ya confirmó el
-  // comprobante, así que se cobra directo; con CodePay se genera el QR.
-  const qrManual = metodo_pago === 'qr' && await _qrPosManual();
+  // comprobante, así que se cobra directo; con CodePay o el banco se genera
+  // el QR. Sin credenciales del banco se corta acá, antes de calcular nada.
+  const modoQr = metodo_pago === 'qr' ? await _modoQr() : null;
+  const qrManual = modoQr === 'manual';
   const qrCodepay = metodo_pago === 'qr' && !qrManual;
+  if (qrCodepay) _verificarProveedorConfigurado(_proveedorQr(modoQr));
 
   const cfgFidelidad = await _configFidelidad();
   const { puntos: puntosEfectivos, descuento: descuentoPuntos } = await _resolverCanje(pedido.cliente_id, puntos_canjear, cfgFidelidad, null, metodo_pago);
