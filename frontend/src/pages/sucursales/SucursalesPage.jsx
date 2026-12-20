@@ -239,6 +239,7 @@ function ModalSucursal({ sucursal, onClose, onExito }) {
   const [latitud, setLatitud]     = useState(sucursal?.latitud ?? '');
   const [longitud, setLongitud]   = useState(sucursal?.longitud ?? '');
   const [radioGeocerca, setRadioGeocerca] = useState(sucursal?.radio_geocerca_metros ?? 150);
+  const [banecoCodigo, setBanecoCodigo] = useState(sucursal?.baneco_codigo ?? '');
   const [activo, setActivo]       = useState(sucursal?.activo ?? 1);
   const [error, setError]         = useState(null);
   const [buscandoUbicacion, setBuscandoUbicacion] = useState(false);
@@ -271,6 +272,7 @@ function ModalSucursal({ sucursal, onClose, onExito }) {
         latitud: latitud === '' ? null : parseFloat(latitud),
         longitud: longitud === '' ? null : parseFloat(longitud),
         radio_geocerca_metros: radioGeocerca === '' ? 150 : parseInt(radioGeocerca, 10),
+        baneco_codigo: banecoCodigo.trim() || null,
         activo,
       };
       return esNuevo ? crearSucursal(datos) : actualizarSucursal(sucursal.id, datos);
@@ -366,6 +368,21 @@ function ModalSucursal({ sucursal, onClose, onExito }) {
           <p className="text-xs text-muted-foreground mt-1.5">
             Distancia máxima a la ubicación de arriba para que el control de personal acepte una marcación
             de entrada/salida como "dentro de rango". Por defecto 150m.
+          </p>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-1.5">
+            Código de sucursal Banco Económico
+          </label>
+          <input
+            value={banecoCodigo}
+            maxLength={5}
+            onChange={e => setBanecoCodigo(e.target.value)}
+            placeholder="Ej: E0001"
+            className="w-full bg-background border border-input rounded-xl px-4 py-2.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring transition"
+          />
+          <p className="text-xs text-muted-foreground mt-1.5">
+            Opcional. Código de sucursal que te asignó el banco (máximo 5 caracteres) para el cobro QR del Banco Económico.
           </p>
         </div>
         {!esNuevo && (

@@ -62,6 +62,24 @@ describe('Modelo PagoQr', () => {
     expect(pedido.pagosQr[0].order_id).toBe(`pedido_${pedidoId}_1`);
   });
 
+  it('proveedor por defecto es codepay', async () => {
+    const p = await PagoQr.create({
+      pedido_id: pedidoId, sucursal_id: sucursalId, order_id: `pedido_${pedidoId}_prov1`,
+      estado_previo: 'pendiente', monto_neto: 10, expires_at: new Date(Date.now() + 30 * 60000),
+    });
+    const recargado = await PagoQr.findByPk(p.id);
+    expect(recargado.proveedor).toBe('codepay');
+  });
+
+  it('acepta proveedor baneco', async () => {
+    const p = await PagoQr.create({
+      pedido_id: pedidoId, sucursal_id: sucursalId, order_id: `pedido_${pedidoId}_prov2`,
+      proveedor: 'baneco', estado_previo: 'pendiente', monto_neto: 10, expires_at: new Date(Date.now() + 30 * 60000),
+    });
+    const recargado = await PagoQr.findByPk(p.id);
+    expect(recargado.proveedor).toBe('baneco');
+  });
+
   it('sanidad: la app sigue arrancando con el modelo nuevo cargado', async () => {
     const res = await request(app).get('/api/v1/salud');
     expect(res.status).toBe(200);

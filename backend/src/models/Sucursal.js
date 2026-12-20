@@ -9,6 +9,7 @@ const Sucursal = sequelize.define('Sucursal', {
   latitud: { type: DataTypes.DECIMAL(10, 7) },
   longitud: { type: DataTypes.DECIMAL(10, 7) },
   radio_geocerca_metros: { type: DataTypes.INTEGER.UNSIGNED, allowNull: false, defaultValue: 150 },
+  baneco_codigo: { type: DataTypes.STRING(5), allowNull: true },
   activo: { type: DataTypes.TINYINT(1), defaultValue: 1 },
 }, {
   tableName: 'sucursales',
