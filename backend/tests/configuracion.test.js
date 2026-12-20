@@ -47,3 +47,61 @@ describe('Configuración pública incluye colores de marca', () => {
     expect(res.body.datos.color_secundario).toBe('#d97706');
   });
 });
+
+describe('Configuración: modo QR baneco', () => {
+  const VARS = ['BANECO_API_URL', 'BANECO_USUARIO', 'BANECO_PASSWORD', 'BANECO_AES_KEY', 'BANECO_CUENTA'];
+  const envPrevio = {};
+  let adminToken;
+  let modoPrevio;
+
+  const poner = (modo) => request(app)
+    .put('/api/v1/configuracion')
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ qr_pos_modo: modo });
+
+  beforeAll(async () => {
+    VARS.forEach((v) => { envPrevio[v] = process.env[v]; });
+    const login = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'admin@restaurante.com', contrasena: process.env.ADMIN_PASSWORD || 'admin123' });
+    adminToken = login.body.datos.token;
+    const previo = await request(app).get('/api/v1/configuracion').set('Authorization', `Bearer ${adminToken}`);
+    modoPrevio = previo.body.datos.qr_pos_modo ?? 'codepay';
+  });
+
+  beforeEach(() => {
+    process.env.BANECO_API_URL = 'https://banco.test';
+    process.env.BANECO_USUARIO = 'u';
+    process.env.BANECO_PASSWORD = 'p';
+    process.env.BANECO_AES_KEY = '12345678901234567890123456789012';
+    process.env.BANECO_CUENTA = '123456';
+  });
+
+  afterAll(async () => {
+    VARS.forEach((v) => {
+      if (envPrevio[v] === undefined) delete process.env[v]; else process.env[v] = envPrevio[v];
+    });
+    if (modoPrevio === 'manual') return;
+    await poner(modoPrevio);
+  });
+
+  it('con las 5 variables BANECO_* acepta qr_pos_modo baneco', async () => {
+    const res = await poner('baneco');
+    expect(res.status).toBe(200);
+    const pub = await request(app).get('/api/v1/configuracion/publica');
+    expect(pub.body.datos.qr_pos_modo).toBe('baneco');
+  });
+
+  it('sin BANECO_CUENTA rechaza baneco con 400', async () => {
+    delete process.env.BANECO_CUENTA;
+    const res = await poner('baneco');
+    expect(res.status).toBe(400);
+    expect(res.body.mensaje).toBe('El servidor no tiene configuradas las credenciales del Banco Económico');
+  });
+
+  it("valor inválido → 400 con mensaje que incluye 'baneco'", async () => {
+    const res = await poner('otro');
+    expect(res.status).toBe(400);
+    expect(res.body.mensaje).toBe("qr_pos_modo debe ser 'codepay', 'manual' o 'baneco'");
+  });
+});

@@ -1,4 +1,5 @@
 const { Configuracion } = require('../../models');
+const banecoClient = require('../../integrations/baneco/baneco.client');
 
 async function obtenerTodo() {
   const configs = await Configuracion.findAll({ order: [['clave', 'ASC']] });
@@ -20,8 +21,11 @@ async function obtenerPublica() {
 }
 
 async function actualizar(pares) {
-  if (pares.qr_pos_modo !== undefined && !['codepay', 'manual'].includes(pares.qr_pos_modo)) {
-    throw Object.assign(new Error("qr_pos_modo debe ser 'codepay' o 'manual'"), { status: 400 });
+  if (pares.qr_pos_modo !== undefined && !['codepay', 'manual', 'baneco'].includes(pares.qr_pos_modo)) {
+    throw Object.assign(new Error("qr_pos_modo debe ser 'codepay', 'manual' o 'baneco'"), { status: 400 });
+  }
+  if (pares.qr_pos_modo === 'baneco' && !banecoClient.estaConfigurado()) {
+    throw Object.assign(new Error('El servidor no tiene configuradas las credenciales del Banco Económico'), { status: 400 });
   }
   // Sin imagen del QR, el modo manual dejaría al cajero sin nada que mostrar.
   const modoFinal = pares.qr_pos_modo ?? (await Configuracion.findOne({ where: { clave: 'qr_pos_modo' } }))?.valor;

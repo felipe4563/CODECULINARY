@@ -280,12 +280,13 @@ export default function TabNegocio({ puedeEditar }) {
         </div>
       </SettingsSection>
 
-      <SettingsSection titulo="Cobro QR en el POS" descripcion="Qué QR se muestra al cobrar desde Ventas. El autoservicio por mesa siempre usa CodePay.">
+      <SettingsSection titulo="Cobro QR en el POS" descripcion="Qué QR se muestra al cobrar. El autoservicio por mesa usa Banco Económico si está elegido; si no, CodePay.">
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             {[
               { id: 'codepay', titulo: 'CodePay', desc: 'QR automático: el pago se confirma solo.' },
               { id: 'manual', titulo: 'QR propio del negocio', desc: 'Se muestra tu QR y el cajero confirma viendo el comprobante.' },
+              { id: 'baneco', titulo: 'Banco Económico', desc: 'QR del banco por cada cobro: el pago se confirma solo.' },
             ].map((m) => (
               <button
                 key={m.id}
