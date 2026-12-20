@@ -19,7 +19,13 @@ export default function ModalPagoQr({ pedidoId, pagoQr, onClose, onCompletado, o
 
   const cancelar = useMutation({
     mutationFn: () => cancelarPagoQr(pedidoId),
-    onSuccess: () => onClose(),
+    // Con el Banco Económico, si el cliente ya había pagado, cancelar
+    // confirma la venta: se refresca el estado para seguir el flujo normal
+    // de cobro completado (impresión + onCompletado) en vez de cerrar.
+    onSuccess: (pedido) => {
+      if (pedido?.estado === 'completado') estadoQuery.refetch();
+      else onClose();
+    },
   });
 
   useEffect(() => {
@@ -79,6 +85,11 @@ export default function ModalPagoQr({ pedidoId, pagoQr, onClose, onCompletado, o
             >
               Cancelar cobro QR
             </button>
+            {cancelar.isError && (
+              <p className="text-sm text-destructive">
+                {cancelar.error?.response?.data?.mensaje ?? 'No se pudo cancelar el cobro QR'}
+              </p>
+            )}
           </>
         )}
 

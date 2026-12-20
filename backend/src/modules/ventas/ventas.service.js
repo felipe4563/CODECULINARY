@@ -962,15 +962,69 @@ async function _revertirPagoQr(pagoQrInicial, nuevoEstado) {
   });
 }
 
+// Cierra un QR que el sistema da por cancelado/vencido sin perder un pago
+// que el cliente ya hizo. CodePay revierte directo (como siempre); con el
+// Banco Económico primero se anula el QR en el banco y, si el banco no deja,
+// se consulta su estado: si ya está pagado se confirma la venta. Si sigue
+// pendiente se deja como está (el job reintenta), salvo que ya haya pasado
+// el dueDate (fin del día en La Paz): ahí el banco ya no acepta pagos de
+// ese QR y se revierte como 'expirado' para que nada quede colgado.
+// Nunca lanza por errores de red con el banco.
+async function _resolverQrNoPagado(pagoQr, nuevoEstado, { manual = false } = {}) {
+  if (pagoQr.proveedor !== 'baneco') {
+    await _revertirPagoQr(pagoQr, nuevoEstado);
+    return 'revertido';
+  }
+  const proveedor = qrProveedores.obtener('baneco');
+
+  let anulacion;
+  try {
+    anulacion = await proveedor.anular(pagoQr);
+  } catch (err) {
+    anulacion = { ok: false, mensaje: err.message };
+  }
+  if (anulacion && anulacion.ok) {
+    await _revertirPagoQr(pagoQr, nuevoEstado);
+    return 'revertido';
+  }
+
+  let estado;
+  try {
+    ({ estado } = await proveedor.consultar(pagoQr));
+  } catch (err) {
+    estado = 'pendiente';
+  }
+  if (estado === 'completado') {
+    await _confirmarPagoQr(pagoQr);
+    return 'confirmado';
+  }
+  if (estado === 'anulado') {
+    await _revertirPagoQr(pagoQr, nuevoEstado);
+    return 'revertido';
+  }
+  if (qrProveedores.fechaLaPaz(new Date()) > qrProveedores.fechaLaPaz(new Date(pagoQr.expires_at))) {
+    console.warn(
+      `[baneco] QR ${pagoQr.tx_id} (pedido ${pagoQr.pedido_id}) pasó su dueDate sin poder anularse`
+      + ` (${manual ? 'cancelación manual' : 'vencimiento'}; anular: ${anulacion?.mensaje ?? 'sin respuesta'});`
+      + ' se revierte como expirado.',
+    );
+    await _revertirPagoQr(pagoQr, 'expirado');
+    return 'revertido';
+  }
+  return 'pendiente';
+}
+
 // Barre pagos QR vencidos sin depender de que alguien esté consultando su
 // estado activamente (ver backend/src/jobs/expirarPagosQr.job.js) — mismo
 // camino que usa consultarEstadoPagoQr cuando detecta un vencido al pollear.
+// Un QR del banco que no se pudo anular y sigue pendiente no cuenta: se
+// reintenta en la próxima pasada.
 async function revertirPagosQrVencidos() {
   const vencidos = await PagoQr.findAll({ where: { estado: 'pendiente', expires_at: { [Op.lt]: new Date() } } });
   let revertidos = 0;
   for (const pagoQr of vencidos) {
-    await _revertirPagoQr(pagoQr, 'expirado');
-    revertidos++;
+    const resultado = await _resolverQrNoPagado(pagoQr, 'expirado', { manual: false });
+    if (resultado === 'revertido') revertidos++;
   }
   return { revertidos };
 }
@@ -1034,8 +1088,11 @@ async function consultarEstadoPagoQr(pedido_id, alcance) {
   }
 
   if (new Date() > pagoQr.expires_at) {
-    await _revertirPagoQr(pagoQr, 'expirado');
-    return { estado: 'expirado', pedido: await obtener(pedido_id) };
+    // Se relee el estado: con el banco puede quedar pendiente (no se pudo
+    // anular), completado (ya estaba pagado) o expirado.
+    await _resolverQrNoPagado(pagoQr, 'expirado', { manual: false });
+    await pagoQr.reload();
+    return { estado: pagoQr.estado, pedido: await obtener(pedido_id) };
   }
 
   // Se consulta con el proveedor con el que se generó el QR, aunque el modo
@@ -1066,7 +1123,10 @@ async function cancelarPagoQr(pedido_id, alcance) {
   const pagoQr = await PagoQr.findOne({ where: { pedido_id, estado: 'pendiente' }, order: [['id', 'DESC']] });
   if (!pagoQr) throw Object.assign(new Error('No hay un pago QR pendiente para este pedido'), { status: 404 });
 
-  await _revertirPagoQr(pagoQr, 'cancelado');
+  const resultado = await _resolverQrNoPagado(pagoQr, 'cancelado', { manual: true });
+  if (resultado === 'pendiente') {
+    throw Object.assign(new Error('No se pudo anular el QR en el banco. Intenta de nuevo en unos segundos.'), { status: 502 });
+  }
   return obtener(pedido_id);
 }
 
