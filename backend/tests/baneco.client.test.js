@@ -105,6 +105,7 @@ describe('baneco.client', () => {
     });
 
     it('401 dos veces → 502', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
       global.fetch
         .mockResolvedValueOnce(tokenOk())
         .mockResolvedValueOnce(resp({}, { ok: false, status: 401 }))
@@ -120,6 +121,31 @@ describe('baneco.client', () => {
         .mockResolvedValueOnce(resp({ responseCode: 5, message: 'cuenta inválida' }));
       await expect(client.generarQr(args)).rejects.toMatchObject({
         status: 502, message: 'No se pudo generar el QR, intenta de nuevo o cobra en efectivo',
+      });
+    });
+
+    it('body JSON null → 502 con el mensaje de generar', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      global.fetch.mockResolvedValueOnce(tokenOk()).mockResolvedValueOnce(resp(null));
+      await expect(client.generarQr(args)).rejects.toMatchObject({
+        status: 502, message: 'No se pudo generar el QR, intenta de nuevo o cobra en efectivo',
+      });
+    });
+  });
+
+  describe('body JSON que no es objeto', () => {
+    it('consultarEstado con body null → 502 con el mensaje de consultar', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      global.fetch.mockResolvedValueOnce(tokenOk()).mockResolvedValueOnce(resp(null));
+      await expect(client.consultarEstado('Q')).rejects.toMatchObject({
+        status: 502, message: 'No se pudo consultar el estado del pago en el Banco Económico',
+      });
+    });
+    it('anularQr con body "texto" → 502 con el mensaje de anular', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      global.fetch.mockResolvedValueOnce(tokenOk()).mockResolvedValueOnce(resp('texto'));
+      await expect(client.anularQr('Q1')).rejects.toMatchObject({
+        status: 502, message: 'No se pudo anular el QR en el banco. Intenta de nuevo en unos segundos.',
       });
     });
   });
@@ -168,6 +194,7 @@ describe('baneco.client', () => {
       expect(await client.anularQr('Q1')).toEqual({ ok: false, mensaje: 'QR pagado' });
     });
     it('fetch rechaza → 502', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
       global.fetch.mockResolvedValueOnce(tokenOk()).mockRejectedValueOnce(new Error('red'));
       await expect(client.anularQr('Q1')).rejects.toMatchObject({ status: 502 });
     });

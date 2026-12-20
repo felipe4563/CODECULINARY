@@ -1,5 +1,6 @@
 const request = require('supertest');
 const app = require('../src/app');
+const { Configuracion } = require('../src/models');
 
 describe('Configuración API', () => {
   it('GET /api/v1/configuracion sin token → 401', async () => {
@@ -52,7 +53,10 @@ describe('Configuración: modo QR baneco', () => {
   const VARS = ['BANECO_API_URL', 'BANECO_USUARIO', 'BANECO_PASSWORD', 'BANECO_AES_KEY', 'BANECO_CUENTA'];
   const envPrevio = {};
   let adminToken;
-  let modoPrevio;
+  // Fila previa de qr_pos_modo (o null si no existía), leída y restaurada
+  // directo en el modelo: la API rechaza 'baneco' una vez que se limpian las
+  // variables BANECO_*.
+  let filaPrevia;
 
   const poner = (modo) => request(app)
     .put('/api/v1/configuracion')
@@ -65,8 +69,8 @@ describe('Configuración: modo QR baneco', () => {
       .post('/api/v1/auth/login')
       .send({ email: 'admin@restaurante.com', contrasena: process.env.ADMIN_PASSWORD || 'admin123' });
     adminToken = login.body.datos.token;
-    const previo = await request(app).get('/api/v1/configuracion').set('Authorization', `Bearer ${adminToken}`);
-    modoPrevio = previo.body.datos.qr_pos_modo ?? 'codepay';
+    const fila = await Configuracion.findOne({ where: { clave: 'qr_pos_modo' } });
+    filaPrevia = fila ? { valor: fila.valor } : null;
   });
 
   beforeEach(() => {
@@ -81,8 +85,8 @@ describe('Configuración: modo QR baneco', () => {
     VARS.forEach((v) => {
       if (envPrevio[v] === undefined) delete process.env[v]; else process.env[v] = envPrevio[v];
     });
-    if (modoPrevio === 'manual') return;
-    await poner(modoPrevio);
+    if (filaPrevia) await Configuracion.upsert({ clave: 'qr_pos_modo', valor: filaPrevia.valor });
+    else await Configuracion.destroy({ where: { clave: 'qr_pos_modo' } });
   });
 
   it('con las 5 variables BANECO_* acepta qr_pos_modo baneco', async () => {

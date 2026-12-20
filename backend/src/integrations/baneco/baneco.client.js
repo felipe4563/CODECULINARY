@@ -108,11 +108,18 @@ async function _llamar(metodo, ruta, body, mensajeError) {
       console.error(`[baneco] ${metodo} ${ruta} HTTP ${res.status}`);
       throw _error(mensajeError);
     }
+    let data;
     try {
-      return await res.json();
+      data = await res.json();
     } catch {
       throw _error(mensajeError);
     }
+    // Un body null, un texto o un número no es una respuesta válida del banco.
+    if (!data || typeof data !== 'object') {
+      console.error(`[baneco] ${metodo} ${ruta} respondió un body que no es objeto`);
+      throw _error(mensajeError);
+    }
+    return data;
   }
   throw _error(mensajeError);
 }

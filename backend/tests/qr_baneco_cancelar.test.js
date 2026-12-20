@@ -15,6 +15,7 @@ const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 const app = require('../src/app');
 const banecoClientMock = require('../src/integrations/baneco/baneco.client');
+const qrProveedores = require('../src/integrations/qrProveedores');
 const { revertirPagosQrVencidos } = require('../src/modules/ventas/ventas.service');
 const {
   Sucursal, Categoria, Producto, ProductoStockSucursal, Usuario, Rol, SesionCaja,
@@ -22,6 +23,15 @@ const {
 } = require('../src/models');
 
 const MSG_ANULACION = 'No se pudo anular el QR en el banco. Intenta de nuevo en unos segundos.';
+const MSG_NO_COINCIDE = 'El banco registra un pago que no coincide con el cobro. Verifica el comprobante antes de cancelar.';
+
+// Los tests que vencen el QR "hace 1 min" esperan que todavía NO haya pasado
+// su dueDate (fecha en La Paz). Cerca de la medianoche "hace 1 min" ya es
+// ayer: para que no dependan de la hora se fija la fecha de La Paz que usa
+// ventas.service al comparar (se restaura en afterEach).
+function mismoDiaLaPaz() {
+  return jest.spyOn(qrProveedores, 'fechaLaPaz').mockReturnValue('2026-06-15');
+}
 
 function errorRed() {
   return Object.assign(new Error('Banco caído'), { status: 502 });
@@ -90,7 +100,7 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
     banecoClientMock.estaConfigurado.mockReturnValue(true);
   });
 
-  afterEach(() => { jest.resetAllMocks(); });
+  afterEach(() => { jest.resetAllMocks(); jest.restoreAllMocks(); });
 
   afterAll(async () => {
     await Configuracion.destroy({ where: { clave: 'qr_pos_modo' } });
@@ -162,6 +172,32 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
     expect(pedido.estado).toBe('pendiente_pago');
   });
 
+  it('cancelar: el banco no anula y dice pagado con otro monto → 409 y todo queda pendiente', async () => {
+    const { qrId, pedidoId } = await ventaBanco();
+
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let res;
+    try {
+      banecoClientMock.anularQr.mockResolvedValueOnce({ ok: false, mensaje: 'QR pagado' });
+      banecoClientMock.consultarEstado.mockResolvedValueOnce({ codigo: 1, pagos: [{ qrId, currency: 'BOB', amount: 11 }] });
+      res = await cancelar(pedidoId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(res.status).toBe(409);
+    expect(res.body.mensaje).toBe(MSG_NO_COINCIDE);
+    const pagoQr = await PagoQr.findOne({ where: { pedido_id: pedidoId } });
+    expect(pagoQr.estado).toBe('pendiente');
+    const pedido = await Pedido.findByPk(pedidoId);
+    expect(pedido.estado).toBe('pendiente_pago');
+    expect(await LibroCaja.count({ where: { referencia_id: pedidoId } })).toBe(0);
+
+    // Se deja resuelto para no ensuciar los demás tests.
+    banecoClientMock.anularQr.mockResolvedValueOnce({ ok: true });
+    expect((await cancelar(pedidoId)).status).toBe(200);
+  });
+
   it('cancelar: anular y consultar con la red caída → 502 con mensaje, sigue pendiente', async () => {
     const { pedidoId } = await ventaBanco();
 
@@ -183,6 +219,7 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
 
     const { pedidoId } = await ventaBanco();
     await PagoQr.update({ expires_at: new Date(Date.now() - 60000) }, { where: { pedido_id: pedidoId } });
+    mismoDiaLaPaz();
 
     banecoClientMock.anularQr.mockResolvedValue({ ok: false });
     banecoClientMock.consultarEstado.mockResolvedValue({ codigo: 0, pagos: [] });
@@ -215,9 +252,54 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
     expect((await Pedido.findByPk(pedidoId)).estado).not.toBe('pendiente_pago');
   });
 
+  it('job: pasó el dueDate, el banco no anula y dice pagado con otro monto → NO se revierte, sigue pendiente', async () => {
+    const { qrId, pedidoId } = await ventaBanco();
+    await PagoQr.update({ expires_at: new Date(Date.now() - 24 * 60 * 60 * 1000) }, { where: { pedido_id: pedidoId } });
+
+    banecoClientMock.anularQr.mockResolvedValue({ ok: false, mensaje: 'QR pagado' });
+    banecoClientMock.consultarEstado.mockImplementation(async (id) => (
+      id === qrId ? { codigo: 1, pagos: [{ qrId, currency: 'BOB', amount: 11 }] } : { codigo: 0, pagos: [] }
+    ));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await revertirPagosQrVencidos();
+      // Una segunda pasada tampoco lo revierte.
+      await revertirPagosQrVencidos();
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+
+    const pagoQr = await PagoQr.findOne({ where: { pedido_id: pedidoId } });
+    expect(pagoQr.estado).toBe('pendiente');
+    expect((await Pedido.findByPk(pedidoId)).estado).toBe('pendiente_pago');
+    expect(await LibroCaja.count({ where: { referencia_id: pedidoId } })).toBe(0);
+
+    // El poll tampoco lo revierte y al cliente le llega 'pendiente'.
+    const errorSpy2 = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let res;
+    try {
+      res = await request(app)
+        .get(`/api/v1/ventas/${pedidoId}/pago-qr/estado`)
+        .set('Authorization', `Bearer ${token}`);
+    } finally {
+      errorSpy2.mockRestore();
+    }
+    expect(res.status).toBe(200);
+    expect(res.body.datos.estado).toBe('pendiente');
+    expect((await PagoQr.findOne({ where: { pedido_id: pedidoId } })).estado).toBe('pendiente');
+
+    // Se deja resuelto para no ensuciar los demás tests.
+    banecoClientMock.anularQr.mockResolvedValue({ ok: true });
+    await revertirPagosQrVencidos();
+  });
+
   it('job: vencido, el banco no anula pero dice pagado → se confirma', async () => {
     const { qrId, pedidoId } = await ventaBanco();
     await PagoQr.update({ expires_at: new Date(Date.now() - 60000) }, { where: { pedido_id: pedidoId } });
+    mismoDiaLaPaz();
 
     banecoClientMock.anularQr.mockResolvedValue({ ok: false });
     banecoClientMock.consultarEstado.mockImplementation(async (id) => (
@@ -236,6 +318,7 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
     const b = await ventaBanco();
     const haceUnMin = new Date(Date.now() - 60000);
     await PagoQr.update({ expires_at: haceUnMin }, { where: { pedido_id: [a.pedidoId, b.pedidoId] } });
+    mismoDiaLaPaz();
     const pagoA = await PagoQr.findOne({ where: { pedido_id: a.pedidoId } });
 
     // A: el banco no anula y dice pagado → se intenta confirmar, pero falla.
@@ -253,11 +336,11 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
     let resultado;
     try {
       resultado = await revertirPagosQrVencidos();
+      expect(errorSpy).toHaveBeenCalled();
     } finally {
       findSpy.mockRestore();
+      errorSpy.mockRestore();
     }
-    expect(errorSpy).toHaveBeenCalled();
-    errorSpy.mockRestore();
 
     expect(resultado.revertidos).toBeGreaterThanOrEqual(1);
     expect((await PagoQr.findOne({ where: { pedido_id: b.pedidoId } })).estado).toBe('expirado');
@@ -271,6 +354,7 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
   it('consultar estado: vencido y el banco no deja anular pero está pendiente → sigue pendiente', async () => {
     const { pedidoId } = await ventaBanco();
     await PagoQr.update({ expires_at: new Date(Date.now() - 60000) }, { where: { pedido_id: pedidoId } });
+    mismoDiaLaPaz();
 
     banecoClientMock.anularQr.mockResolvedValueOnce({ ok: false });
     banecoClientMock.consultarEstado.mockResolvedValueOnce({ codigo: 0, pagos: [] });

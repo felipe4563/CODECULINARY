@@ -93,10 +93,12 @@ export default function ModalPagoQr({ pedidoId, pagoQr, onClose, onCompletado, o
           </>
         )}
 
-        {(estado === 'fallido' || estado === 'expirado') && (
+        {(estado === 'fallido' || estado === 'expirado' || estado === 'cancelado') && (
           <div className="space-y-4">
             <p className="text-sm text-destructive">
-              {estado === 'expirado' ? 'El QR expiró sin que se registre el pago.' : 'El pago no se completó.'}
+              {estado === 'expirado' && 'El QR expiró sin que se registre el pago.'}
+              {estado === 'fallido' && 'El pago no se completó.'}
+              {estado === 'cancelado' && 'El QR fue anulado en el banco.'}
             </p>
             <div className="flex justify-center gap-3">
               <button

@@ -968,8 +968,9 @@ async function _revertirPagoQr(pagoQrInicial, nuevoEstado) {
 // se consulta su estado: si ya está pagado se confirma la venta. Si sigue
 // pendiente se deja como está (el job reintenta), salvo que ya haya pasado
 // el dueDate (fin del día en La Paz): ahí el banco ya no acepta pagos de
-// ese QR y se revierte como 'expirado' para que nada quede colgado.
-// Nunca lanza por errores de red con el banco.
+// ese QR y se revierte como 'expirado' para que nada quede colgado — salvo
+// que el banco registre un pago que no coincide ('pagado_no_coincide'): eso
+// nunca se revierte. Nunca lanza por errores de red con el banco.
 async function _resolverQrNoPagado(pagoQr, nuevoEstado, { manual = false } = {}) {
   if (pagoQr.proveedor !== 'baneco') {
     await _revertirPagoQr(pagoQr, nuevoEstado);
@@ -1001,6 +1002,16 @@ async function _resolverQrNoPagado(pagoQr, nuevoEstado, { manual = false } = {})
   if (estado === 'anulado') {
     await _revertirPagoQr(pagoQr, nuevoEstado);
     return 'revertido';
+  }
+  // El banco registra un pago que no coincide (monto/moneda/QR): la plata
+  // puede estar en la cuenta, así que NUNCA se revierte, ni pasado el
+  // dueDate. Queda pendiente para revisión manual (se loguea en cada pasada).
+  if (estado === 'pagado_no_coincide') {
+    console.error(
+      `[baneco] QR ${pagoQr.tx_id} (pedido ${pagoQr.pedido_id}) tiene un pago que no coincide;`
+      + ' no se revierte, queda pendiente para revisión.',
+    );
+    return 'pagado_no_coincide';
   }
   if (qrProveedores.fechaLaPaz(new Date()) > qrProveedores.fechaLaPaz(new Date(pagoQr.expires_at))) {
     console.warn(
@@ -1126,6 +1137,8 @@ async function _resolverPagoQrPendiente(pagoQr) {
     await _revertirPagoQr(pagoQr, 'cancelado');
     return 'cancelado';
   }
+  // 'pagado_no_coincide' no confirma ni revierte: al cliente le llega
+  // 'pendiente' (no se expone un estado nuevo al frontend).
   return 'pendiente';
 }
 
@@ -1154,6 +1167,12 @@ async function cancelarPagoQr(pedido_id, alcance) {
   if (!pagoQr) throw Object.assign(new Error('No hay un pago QR pendiente para este pedido'), { status: 404 });
 
   const resultado = await _resolverQrNoPagado(pagoQr, 'cancelado', { manual: true });
+  if (resultado === 'pagado_no_coincide') {
+    throw Object.assign(
+      new Error('El banco registra un pago que no coincide con el cobro. Verifica el comprobante antes de cancelar.'),
+      { status: 409 },
+    );
+  }
   if (resultado === 'pendiente') {
     throw Object.assign(new Error('No se pudo anular el QR en el banco. Intenta de nuevo en unos segundos.'), { status: 502 });
   }

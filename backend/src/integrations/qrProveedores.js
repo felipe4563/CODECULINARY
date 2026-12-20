@@ -72,11 +72,18 @@ const baneco = {
         && p.currency === 'BOB'
         && Math.abs(Number(p.amount) - montoEsperado) < 0.01);
       if (pago) return { estado: 'completado', pago };
+      // Se loguea solo lo necesario para conciliar: nada de datos del
+      // pagador (nombre, cuenta).
+      const resumen = (pagos || []).map((p) => ({
+        qrId: p?.qrId, amount: p?.amount, currency: p?.currency, transactionId: p?.transactionId,
+      }));
       console.error(
         `[baneco] QR ${pagoQr.tx_id} figura pagado pero el pago no coincide (esperado ${montoEsperado} BOB):`,
-        JSON.stringify(pagos),
+        JSON.stringify(resumen),
       );
-      return { estado: 'pendiente' };
+      // El banco SÍ cobró algo: no se confirma, pero tampoco se puede
+      // revertir nunca (ni pasado el dueDate) sin que alguien lo revise.
+      return { estado: 'pagado_no_coincide', pago: (pagos || [])[0] };
     }
     return { estado: 'pendiente' };
   },
