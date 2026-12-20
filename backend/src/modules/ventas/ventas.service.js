@@ -1023,8 +1023,15 @@ async function revertirPagosQrVencidos() {
   const vencidos = await PagoQr.findAll({ where: { estado: 'pendiente', expires_at: { [Op.lt]: new Date() } } });
   let revertidos = 0;
   for (const pagoQr of vencidos) {
-    const resultado = await _resolverQrNoPagado(pagoQr, 'expirado', { manual: false });
-    if (resultado === 'revertido') revertidos++;
+    // Un pago que falla (p. ej. al confirmar una venta ya pagada en el
+    // banco) no debe frenar la pasada: se registra y se sigue con el resto;
+    // queda pendiente y se reintenta en la próxima pasada.
+    try {
+      const resultado = await _resolverQrNoPagado(pagoQr, 'expirado', { manual: false });
+      if (resultado === 'revertido') revertidos++;
+    } catch (err) {
+      console.error(`[pagos-qr] No se pudo resolver el pago QR vencido ${pagoQr.id} (pedido ${pagoQr.pedido_id}):`, err);
+    }
   }
   return { revertidos };
 }

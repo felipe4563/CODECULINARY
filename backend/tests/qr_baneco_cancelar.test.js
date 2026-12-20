@@ -231,6 +231,43 @@ describe('Ventas — cancelar y vencer QR del Banco Económico', () => {
     expect((await Pedido.findByPk(pedidoId)).estado).toBe('completado');
   });
 
+  it('job: si un pago falla al procesarse, los demás vencidos se siguen revirtiendo', async () => {
+    const a = await ventaBanco();
+    const b = await ventaBanco();
+    const haceUnMin = new Date(Date.now() - 60000);
+    await PagoQr.update({ expires_at: haceUnMin }, { where: { pedido_id: [a.pedidoId, b.pedidoId] } });
+    const pagoA = await PagoQr.findOne({ where: { pedido_id: a.pedidoId } });
+
+    // A: el banco no anula y dice pagado → se intenta confirmar, pero falla.
+    // B: el banco anula bien → se revierte.
+    banecoClientMock.anularQr.mockImplementation(async (id) => ({ ok: id !== a.qrId }));
+    banecoClientMock.consultarEstado.mockImplementation(async (id) => (
+      id === a.qrId ? { codigo: 1, pagos: [{ qrId: a.qrId, currency: 'BOB', amount: 10 }] } : { codigo: 0, pagos: [] }
+    ));
+    const findByPkOriginal = PagoQr.findByPk.bind(PagoQr);
+    const findSpy = jest.spyOn(PagoQr, 'findByPk').mockImplementation(async (id, opts) => {
+      if (Number(id) === pagoA.id) throw new Error('BD caída para A');
+      return findByPkOriginal(id, opts);
+    });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let resultado;
+    try {
+      resultado = await revertirPagosQrVencidos();
+    } finally {
+      findSpy.mockRestore();
+    }
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
+
+    expect(resultado.revertidos).toBeGreaterThanOrEqual(1);
+    expect((await PagoQr.findOne({ where: { pedido_id: b.pedidoId } })).estado).toBe('expirado');
+    expect((await PagoQr.findOne({ where: { pedido_id: a.pedidoId } })).estado).toBe('pendiente');
+
+    // Se deja resuelto A para no ensuciar los demás tests.
+    banecoClientMock.anularQr.mockResolvedValue({ ok: true });
+    await revertirPagosQrVencidos();
+  });
+
   it('consultar estado: vencido y el banco no deja anular pero está pendiente → sigue pendiente', async () => {
     const { pedidoId } = await ventaBanco();
     await PagoQr.update({ expires_at: new Date(Date.now() - 60000) }, { where: { pedido_id: pedidoId } });
