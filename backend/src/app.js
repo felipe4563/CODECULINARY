@@ -35,6 +35,7 @@ const insumosRoutes = require('./modules/insumos/insumos.routes');
 const autoservicioRoutes = require('./modules/autoservicio/autoservicio.routes');
 const clientePublicoRoutes = require('./modules/clientePublico/clientePublico.routes');
 const codepayWebhookRoutes = require('./webhooks/codepay.webhook.routes');
+const banecoWebhookRoutes = require('./webhooks/baneco.webhook.routes');
 const impresionRoutes = require('./modules/impresion/impresion.routes');
 const personalRoutes = require('./modules/personal/personal.routes');
 const agenteRoutes = require('./modules/agente/agente.routes');
@@ -55,6 +56,7 @@ app.get('/api/v1/salud', (_req, res) => {
 });
 
 app.use('/webhooks', codepayWebhookRoutes);
+app.use('/webhooks', banecoWebhookRoutes);
 
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/roles', rolesRoutes);

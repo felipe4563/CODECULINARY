@@ -1094,32 +1094,55 @@ async function consultarEstadoPagoQr(pedido_id, alcance) {
     return { estado: pagoQr.estado, pedido: await obtener(pedido_id) };
   }
 
+  const estado = await _resolverPagoQrPendiente(pagoQr);
+  return { estado, pedido: await obtener(pedido_id) };
+}
+
+// Resolución de un PagoQr pendiente: vencimiento, o consulta al proveedor con
+// el que se generó el QR (aunque el modo del negocio haya cambiado mientras
+// estaba abierto) y confirmación/reversión según su respuesta. Devuelve el
+// estado resultante. Compartida por el poll y por el aviso del banco.
+async function _resolverPagoQrPendiente(pagoQr) {
   if (new Date() > pagoQr.expires_at) {
     // Se relee el estado: con el banco puede quedar pendiente (no se pudo
     // anular), completado (ya estaba pagado) o expirado.
     await _resolverQrNoPagado(pagoQr, 'expirado', { manual: false });
     await pagoQr.reload();
-    return { estado: pagoQr.estado, pedido: await obtener(pedido_id) };
+    return pagoQr.estado;
   }
 
-  // Se consulta con el proveedor con el que se generó el QR, aunque el modo
-  // del negocio haya cambiado mientras estaba abierto.
   const { estado } = await qrProveedores.obtener(pagoQr.proveedor || 'codepay').consultar(pagoQr);
 
   if (estado === 'completado') {
     await _confirmarPagoQr(pagoQr);
-    return { estado: 'completado', pedido: await obtener(pedido_id) };
+    return 'completado';
   }
   if (estado === 'fallido') {
     await _revertirPagoQr(pagoQr, 'fallido');
-    return { estado: 'fallido', pedido: await obtener(pedido_id) };
+    return 'fallido';
   }
   // QR anulado en el banco: ya no se puede pagar, se revierte como cancelado.
   if (estado === 'anulado') {
     await _revertirPagoQr(pagoQr, 'cancelado');
-    return { estado: 'cancelado', pedido: await obtener(pedido_id) };
+    return 'cancelado';
   }
-  return { estado: 'pendiente', pedido: await obtener(pedido_id) };
+  return 'pendiente';
+}
+
+/**
+ * Aviso de pago del Banco Económico. El banco no firma el aviso, así que el
+ * body no es de fiar: solo identifica el QR y se guarda como rastro. El estado
+ * real se le pregunta al banco (misma resolución que el poll). Idempotente.
+ */
+async function procesarAvisoPagoBaneco(body) {
+  const qrId = body?.payment?.qrId;
+  if (!qrId || typeof qrId !== 'string') return;
+
+  const pagoQr = await PagoQr.findOne({ where: { tx_id: qrId, proveedor: 'baneco' } });
+  if (!pagoQr || pagoQr.estado !== 'pendiente') return;
+
+  await pagoQr.update({ datos_webhook: body });
+  await _resolverPagoQrPendiente(pagoQr);
 }
 
 async function cancelarPagoQr(pedido_id, alcance) {
@@ -1678,6 +1701,6 @@ module.exports = {
   listar, listarCocina, obtener, reimprimir, crear, crearCompleta, agregarItem, actualizarItem, eliminarItem,
   asignarCliente, aplicarRegaloCumple, quitarRegaloCumple, ajusteRegaloCumple,
   cobrar, cancelar, marcarListo, marcarEntregado,
-  consultarEstadoPagoQr, cancelarPagoQr, procesarWebhookPagoQr, revertirPagosQrVencidos,
+  consultarEstadoPagoQr, cancelarPagoQr, procesarWebhookPagoQr, procesarAvisoPagoBaneco, revertirPagosQrVencidos,
   _precioConPromocion,
 };
