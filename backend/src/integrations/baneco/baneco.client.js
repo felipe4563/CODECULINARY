@@ -15,7 +15,7 @@ let _tokenVenceEn = 0;
 
 function _cfg() {
   return {
-    apiUrl: process.env.BANECO_API_URL,
+    apiUrl: (process.env.BANECO_API_URL || '').trim().replace(/\/+$/, ''),
     usuario: process.env.BANECO_USUARIO,
     password: process.env.BANECO_PASSWORD,
     aesKey: process.env.BANECO_AES_KEY,
